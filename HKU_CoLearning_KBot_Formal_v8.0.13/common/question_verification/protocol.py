@@ -1,0 +1,201 @@
+"""Independent pre-display verification. Never repair or replace an answer key."""
+from __future__ import annotations
+
+import copy
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import requests
+from jsonschema import Draft202012Validator
+
+from ..coze_transport import CozeTransportError
+
+
+SUPPORTED_TYPES = {"true_false", "mcq"}
+CONTENT_NOTICE = "生成的题目或参考答案未通过验证，需要老师核对后才能显示。"
+TECHNICAL_NOTICE = "题目验证服务暂时不可用，请稍后重试。"
+_SCHEMA = json.loads((Path(__file__).parent / "verification_response.schema.json").read_text(encoding="utf-8"))
+_VALIDATOR = Draft202012Validator(_SCHEMA)
+_PROMPT = (Path(__file__).parent / "verification_prompt.txt").read_text(encoding="utf-8")
+
+
+class VerificationProtocolError(ValueError):
+    pass
+
+
+@dataclass
+class VerificationResult:
+    status: str
+    request: dict = field(default_factory=dict)
+    response: dict | None = None
+    raw_response: str = ""
+    error_code: str = ""
+
+
+def quiz_digest(quiz):
+    import hashlib
+    return hashlib.sha256(json.dumps(quiz, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def build_verification_request(quiz, package, request_id, web_evidence=()):
+    kind = quiz.get("type")
+    options = quiz.get("options")
+    index = quiz.get("correct_index")
+    if (kind not in SUPPORTED_TYPES or not isinstance(quiz.get("question"), str)
+            or not quiz["question"].strip() or not isinstance(options, list)
+            or type(index) is not int or not 0 <= index < len(options)
+            or len(options) != (2 if kind == "true_false" else 4)
+            or any(not isinstance(o, str) or not o.strip() for o in options)
+            or len(set(options)) != len(options)):
+        raise VerificationProtocolError("invalid_generated_question")
+    if not isinstance(package, dict) or not package.get("references") or not package.get("focus"):
+        raise VerificationProtocolError("missing_generation_evidence")
+    evidence = []
+    for item in [*package["references"], package["focus"]]:
+        evidence.append({**copy.deepcopy(item), "origin": "course"})
+    for pair in package.get("term_pairs", []):
+        evidence.append({**copy.deepcopy(pair), "origin": "course",
+                         "text": f"{pair['term']} :: {pair['definition']} :: category={pair.get('category')}"})
+    evidence.extend(copy.deepcopy(list(web_evidence)))
+    ids = [item.get("id") for item in evidence]
+    if (any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids)
+            or any(not isinstance(item.get("text"), str) or not item["text"].strip() for item in evidence)):
+        raise VerificationProtocolError("invalid_evidence")
+    return {"schema_version": "1.2", "request_id": request_id, "question_type": kind,
+            "question": quiz["question"], "options": [] if kind == "true_false" else [
+                {"id": chr(65+i), "text": value} for i, value in enumerate(options)], "evidence": evidence}
+
+
+def _no_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise VerificationProtocolError("duplicate_json_key")
+        result[key] = value
+    return result
+
+
+def validate_response(raw, request):
+    if not isinstance(raw, str) or len(raw) > 50000:
+        raise VerificationProtocolError("invalid_response")
+    text = raw.strip()
+    if text.startswith("```"):
+        match = re.fullmatch(r"```(?:json)?\s*\n(.*)\n```", text, re.S | re.I)
+        if not match:
+            raise VerificationProtocolError("invalid_json_fence")
+        text = match[1]
+    try:
+        def invalid_constant(_):
+            raise VerificationProtocolError("invalid_json_constant")
+        response = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=invalid_constant)
+    except (ValueError, TypeError) as exc:
+        raise VerificationProtocolError("invalid_json") from exc
+    if list(_VALIDATOR.iter_errors(response)):
+        raise VerificationProtocolError("invalid_response_schema")
+    issue_assessments = {
+        "ambiguous_wording": "ambiguous", "multiple_correct_options": "ambiguous",
+        "no_correct_option": "invalid", "malformed_question": "invalid", "malformed_options": "invalid",
+        "missing_evidence": "insufficient_evidence", "insufficient_evidence": "insufficient_evidence",
+        "evidence_conflict": "insufficient_evidence",
+    }
+    if any(issue_assessments[issue] != response["assessment"] for issue in response["issues"]):
+        raise VerificationProtocolError("inconsistent_issues")
+    if request["question_type"] == "true_false" and any(
+        issue in {"multiple_correct_options", "no_correct_option", "malformed_options"} for issue in response["issues"]
+    ):
+        raise VerificationProtocolError("invalid_true_false_issue")
+    if response["question_type"] != request["question_type"]:
+        raise VerificationProtocolError("question_type_mismatch")
+    refs = {e["id"] for e in request["evidence"]}
+    entries = response["option_assessments"]
+    if not set(response["evidence_ids"]) <= refs or any(not set(o["evidence_ids"]) <= refs for o in entries):
+        raise VerificationProtocolError("unknown_evidence_reference")
+    assessment, issues = response["assessment"], response["issues"]
+    if request["question_type"] == "mcq":
+        ids = [o["id"] for o in entries]
+        if len(set(ids)) != len(ids) or set(ids) != {o["id"] for o in request["options"]}:
+            raise VerificationProtocolError("option_coverage_mismatch")
+        exceptions = {"ambiguous_wording": "ambiguous", "malformed_question": "invalid",
+                      "malformed_options": "invalid", "missing_evidence": "insufficient_evidence",
+                      "evidence_conflict": "insufficient_evidence"}
+        special = [exceptions[i] for i in issues if i in exceptions]
+        if special:
+            if any(a != assessment for a in special):
+                raise VerificationProtocolError("inconsistent_assessment")
+        else:
+            supported = [o["id"] for o in entries if o["verdict"] == "supported"]
+            unknown = any(o["verdict"] == "undetermined" for o in entries)
+            expected = ("ambiguous" if len(supported) >= 2 else "answerable" if len(supported) == 1 and not unknown
+                        else "invalid" if not supported and not unknown else "insufficient_evidence")
+            expected_issue = {"ambiguous": ["multiple_correct_options"], "invalid": ["no_correct_option"],
+                              "insufficient_evidence": ["insufficient_evidence"], "answerable": []}[expected]
+            if (assessment != expected or issues != expected_issue
+                    or (expected == "answerable" and response["answer"] != supported[0])):
+                raise VerificationProtocolError("inconsistent_assessment")
+    if "missing_evidence" in issues and request["evidence"]:
+        raise VerificationProtocolError("false_missing_evidence")
+    return response
+
+
+def search_web_evidence(quiz, api_key, *, session=None, timeout=12):
+    """One bounded search; never fetch model-supplied URLs or send private keys/notes."""
+    if not api_key:
+        raise VerificationProtocolError("web_search_not_configured")
+    response = (session or requests).post(
+        "https://api.tavily.com/search", headers={"Authorization": f"Bearer {api_key}"},
+        json={"query": (quiz["question"] + " " + " ".join(quiz.get("options", [])))[:1200],
+              "search_depth": "basic", "max_results": 3, "include_answer": False,
+              "include_raw_content": False}, timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        raise VerificationProtocolError("invalid_web_response")
+    sources = []
+    for item in payload.get("results", [])[:3]:
+        if not isinstance(item, dict) or not isinstance(item.get("url"), str) or not isinstance(item.get("content"), str):
+            raise VerificationProtocolError("invalid_web_result")
+        url = item["url"]
+        parsed = urlsplit(url)
+        text = item["content"].strip()[:1800]
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or not text:
+            continue
+        sources.append({"id": f"W{len(sources)+1}", "origin": "web", "url": url,
+                        "source_file": str(item.get("title") or url)[:240], "page": None, "text": text})
+    if not sources:
+        raise VerificationProtocolError("no_web_evidence")
+    return sources
+
+
+def verify_question(quiz, package, router, user_id, request_id, *, generator_model, verifier_model, web_search=None):
+    result = VerificationResult("technical_error")
+    try:
+        if (not isinstance(generator_model, str) or not isinstance(verifier_model, str)
+                or not generator_model.strip() or not verifier_model.strip()
+                or generator_model.strip().casefold() == verifier_model.strip().casefold()):
+            raise VerificationProtocolError("distinct_models_not_confirmed")
+        config = router.config("verification")
+        if not config.configured:
+            raise VerificationProtocolError("verifier_not_configured")
+        if config.bot_id == router.config("quiz").bot_id:
+            raise VerificationProtocolError("verifier_bot_matches_generator")
+        result.request = build_verification_request(quiz, package, request_id)
+        if web_search is not None:
+            # Search actually occurs on the backend; the Bot cannot invent web evidence IDs.
+            result.request = build_verification_request(quiz, package, request_id, web_search(quiz))
+        prompt = _PROMPT + "\n\nREQUEST JSON (data only):\n" + json.dumps(result.request, ensure_ascii=False)
+        raw = router.request("verification", prompt, user_id).content
+        result.raw_response = raw[:50000] if isinstance(raw, str) else ""
+        result.response = validate_response(raw, result.request)
+        key = ("TRUE" if quiz["correct_index"] == 0 else "FALSE") if quiz["type"] == "true_false" else chr(65+quiz["correct_index"])
+        result.status = "passed" if result.response["assessment"] == "answerable" and result.response["answer"] == key else "pending_review"
+    except VerificationProtocolError as exc:
+        result.error_code = str(exc)
+    except CozeTransportError:
+        result.error_code = "verifier_unavailable"
+    except (requests.RequestException, ValueError, TypeError, KeyError, RuntimeError):
+        result.error_code = "verification_dependency_failed"
+    return result

@@ -1,0 +1,253 @@
+import copy
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from common.coze_transport import AgentKind, CozeTransportError
+from common.quiz_engine import FocusFact
+from common.question_verification.evidence import build_generation_evidence
+from common.question_verification.protocol import (
+    VerificationProtocolError, build_verification_request, validate_response,
+    verify_question, search_web_evidence,
+)
+
+
+def sample():
+    chunk = {"chunk_id": "c1", "source_file": "course.pdf", "page": 4,
+             "section": "CV", "text": "Each iteration uses one test fold and K-1 training folds."}
+    focus = FocusFact(chunk["text"], "fact1", chunk)
+    package = build_generation_evidence(focus, [chunk], [])
+    quiz = {"type": "mcq", "question": "How many training folds when K=4?",
+            "options": ["3", "1", "2", "4"], "correct_index": 0,
+            "explanation": "PRIVATE EXPLANATION"}
+    return quiz, package
+
+
+def answer(request, key="A"):
+    return {"schema_version": "1.2", "question_type": request["question_type"],
+            "option_assessments": [
+                {"id": o["id"], "verdict": "supported" if o["id"] == key else "contradicted",
+                 "reason": "The stated fold count establishes this result.", "evidence_ids": ["R1"]}
+                for o in request["options"]],
+            "assessment": "answerable", "answer": key, "issues": [],
+            "reason": "The evidence establishes the answer.", "evidence_ids": ["R1"]}
+
+
+def router_for(response):
+    router = Mock()
+    router.config.side_effect = lambda kind: SimpleNamespace(
+        configured=True, bot_id="generator" if kind == AgentKind.QUIZ else "verifier")
+    router.request.return_value = SimpleNamespace(content=json.dumps(response))
+    return router
+
+
+
+
+def test_request_keeps_evidence_and_option_order_without_answer_leakage():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "request1")
+    assert [o["text"] for o in req["options"]] == quiz["options"]
+    assert "correct_index" not in json.dumps(req)
+    assert "PRIVATE EXPLANATION" not in json.dumps(req)
+    assert req["evidence"][0]["text"] == package["references"][0]["text"]
+    assert req["evidence"][0]["page"] == 4
+
+
+def test_true_false_request_and_response_require_empty_assessments():
+    quiz, package = sample()
+    quiz.update(type="true_false", options=["True", "False"], correct_index=0)
+    req = build_verification_request(quiz, package, "tf")
+    assert req["options"] == []
+    res = answer(req, "TRUE")
+    validate_response(json.dumps(res), req)
+    res["option_assessments"] = [{"id": "TRUE", "verdict": "supported", "reason": "R1", "evidence_ids": ["R1"]}]
+    with pytest.raises(VerificationProtocolError):
+        validate_response(json.dumps(res), req)
+
+
+@pytest.mark.parametrize("mutation", ["duplicate", "missing", "unknown_ref", "wrong_type", "bad_summary", "no_citation"])
+def test_response_rejects_inconsistent_or_untraceable_outputs(mutation):
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    res = answer(req)
+    if mutation == "duplicate": res["option_assessments"][1] = res["option_assessments"][0]
+    if mutation == "missing": res["option_assessments"].pop()
+    if mutation == "unknown_ref": res["option_assessments"][0]["evidence_ids"] = ["W999"]
+    if mutation == "wrong_type": res["question_type"] = "true_false"
+    if mutation == "bad_summary": res["option_assessments"][1]["verdict"] = "supported"
+    if mutation == "no_citation": res["option_assessments"][0]["evidence_ids"] = []
+    with pytest.raises(VerificationProtocolError): validate_response(json.dumps(res), req)
+
+
+@pytest.mark.parametrize("raw", ['{"schema_version":"1.2","schema_version":"1.2"}', 'prefix {"x":1}', '{"x": NaN}', '```json\n{"x":1}'])
+def test_parser_never_repairs_untrusted_json(raw):
+    quiz, package = sample()
+    with pytest.raises(VerificationProtocolError): validate_response(raw, build_verification_request(quiz, package, "r"))
+
+
+def test_fenced_complete_response_can_be_parsed():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    assert validate_response("```json\n" + json.dumps(answer(req)) + "\n```", req)["answer"] == "A"
+
+
+def test_agreement_passes_and_disagreement_is_pending():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    router = router_for(answer(req))
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt")
+    assert result.status == "passed"
+    assert router.request.call_args.args[0] == "verification"
+    assert "PRIVATE EXPLANATION" not in router.request.call_args.args[1]
+    quiz["correct_index"] = 1
+    assert verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt").status == "pending_review"
+
+
+def test_timeout_and_same_model_fail_closed_without_content_verdict():
+    quiz, package = sample()
+    router = router_for({})
+    router.request.side_effect = CozeTransportError("secret upstream error")
+    res = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt")
+    assert res.status == "technical_error" and "secret" not in res.error_code
+    router.reset_mock()
+    res = verify_question(quiz, package, router, "student", "r", generator_model="gpt", verifier_model="gpt")
+    assert res.status == "technical_error"
+    router.request.assert_not_called()
+
+
+def test_web_search_sends_no_answer_or_course_text_and_preserves_real_sources():
+    quiz, package = sample()
+    session = Mock()
+    session.post.return_value.json.return_value = {"results": [{"url": "https://example.edu/cv", "title": "CV", "content": "One test fold; K-1 training folds."}]}
+    sources = search_web_evidence(quiz, "private-key", session=session)
+    assert sources[0]["id"] == "W1" and sources[0]["url"] == "https://example.edu/cv"
+    sent = session.post.call_args.kwargs["json"]
+    assert "PRIVATE EXPLANATION" not in json.dumps(sent)
+    assert package["references"][0]["text"] not in json.dumps(sent)
+    assert sent["max_results"] == 3 and sent["search_depth"] == "basic"
+    assert session.post.call_args.args[0] == "https://api.tavily.com/search"
+
+
+def test_web_failure_does_not_silently_claim_offline_verification_pass():
+    quiz, package = sample()
+    router = router_for({})
+    def failed(_): raise RuntimeError("search unavailable")
+    res = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=failed)
+    assert res.status == "technical_error"
+    router.request.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["duplicate_id", "foreign_citation", "inconsistent_summary", "tf_nonempty", "nonfinite", "duplicate_json_key"])
+def test_response_cannot_bypass_context_checks(change):
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    data = answer(req)
+    if change == "duplicate_id": data["option_assessments"][1]["id"] = "A"
+    if change == "foreign_citation": data["option_assessments"][1]["evidence_ids"] = ["W-fake"]
+    if change == "inconsistent_summary": data["option_assessments"][1]["verdict"] = "supported"
+    if change == "tf_nonempty":
+        req["question_type"] = "true_false"
+        data["question_type"] = "true_false"
+        data["answer"] = "TRUE"
+    raw = json.dumps(data)
+    if change == "nonfinite": raw = raw.replace('"reason": "The evidence establishes the answer."', '"reason": NaN')
+    if change == "duplicate_json_key": raw = raw[:-1] + ', "answer": "A"}'
+    with pytest.raises(VerificationProtocolError): validate_response(raw, req)
+
+
+def test_retrieved_web_evidence_reaches_model_and_is_retained_for_audit():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    response = answer(req)
+    response["option_assessments"][0]["evidence_ids"] = ["W1"]
+    response["evidence_ids"] = ["W1"]
+    router = router_for(response)
+    web = [{"id": "W1", "origin": "web", "url": "https://example.edu/course", "text": "Three folds train when K=4.", "source_file": "Course", "page": None}]
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=lambda _: web)
+    assert result.status == "passed"
+    assert result.request["evidence"][-1] == web[0]
+    assert "https://example.edu/course" in router.request.call_args.args[1]
+
+
+def test_all_web_results_empty_or_insecure_fail_closed():
+    session = Mock()
+    session.post.return_value.json.return_value = {"results": [{"url": "http://example.edu", "content": "text"}]}
+    with pytest.raises(VerificationProtocolError): search_web_evidence(sample()[0], "key", session=session)
+
+
+def test_true_false_cannot_report_multiple_correct_options():
+    quiz, package = sample()
+    quiz.update(type="true_false", options=["True", "False"], correct_index=0)
+    req = build_verification_request(quiz, package, "r")
+    raw = json.dumps({"schema_version": "1.2", "question_type": "true_false", "option_assessments": [],
+                      "assessment": "ambiguous", "answer": None, "issues": ["multiple_correct_options"],
+                      "reason": "Invalid TF combination.", "evidence_ids": ["R1"]})
+    with pytest.raises(VerificationProtocolError): validate_response(raw, req)
+
+
+def test_actual_retrieved_web_evidence_is_available_and_persistable_for_model():
+    quiz, package = sample()
+    web = [{"id": "W1", "origin": "web", "url": "https://example.edu/cv", "source_file": "CV", "page": None, "text": "Three folds train in four-fold CV."}]
+    req = build_verification_request(quiz, package, "r", web)
+    result_data = answer(req)
+    result_data["option_assessments"][0]["evidence_ids"] = ["W1"]
+    result_data["evidence_ids"] = ["W1"]
+    router = router_for(result_data)
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=lambda _: web)
+    assert result.status == "passed"
+    assert result.request["evidence"][-1]["url"] == "https://example.edu/cv"
+    assert "W1" in router.request.call_args.args[1]
+
+
+def test_ambiguity_and_conflicting_sources_are_held_for_review():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    response = answer(req)
+    response["option_assessments"][1]["verdict"] = "supported"
+    response.update(assessment="ambiguous", answer=None, issues=["multiple_correct_options"])
+    router = router_for(response)
+    assert verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt").status == "pending_review"
+    response.update(assessment="insufficient_evidence", issues=["evidence_conflict"])
+    router = router_for(response)
+    assert verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt").status == "pending_review"
+
+
+
+
+
+
+def test_mixed_unknown_mcq_requires_insufficient_evidence_without_repair():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "mixed-verdict")
+    response = answer(req)
+    response["option_assessments"][1]["verdict"] = "undetermined"
+    response["option_assessments"][1]["reason"] = "The evidence does not settle this claim."
+    with pytest.raises(VerificationProtocolError, match="inconsistent_assessment"):
+        validate_response(json.dumps(response), req)
+    response.update(assessment="insufficient_evidence", answer=None, issues=["insufficient_evidence"])
+    assert validate_response(json.dumps(response), req)["answer"] is None
+    from common.question_verification.protocol import _PROMPT
+    assert 'A=supported, B=undetermined, C=contradicted, D=contradicted' in _PROMPT
+
+
+def test_separate_verifier_uses_shared_token_without_changing_team_router():
+    from common.question_verification.transport import VerificationRouter
+    generator = Mock()
+    generator.config.return_value = SimpleNamespace(configured=True, bot_id="generator")
+    config = {"COZE_ENABLED": True, "COZE_API_BASE": "https://api.test", "COZE_TOKEN": "shared-test",
+              "COZE_VERIFICATION_TOKEN": "", "COZE_VERIFICATION_BOT_ID": "verifier"}
+    router = VerificationRouter(generator, config)
+    assert router.config("verification").token == "shared-test"
+    assert router.config("verification").stream is False
+    assert router.config("quiz").bot_id == "generator"
+    assert list(router.client.configs) == [AgentKind.QUIZ]
+    assert not hasattr(AgentKind, "VERIFICATION")
+
+
+def test_separate_verifier_does_not_enable_ai_when_disabled():
+    from common.question_verification.transport import VerificationRouter
+    router = VerificationRouter(Mock(), {"COZE_ENABLED": False, "COZE_API_BASE": "https://api.test",
+                                        "COZE_TOKEN": "secret", "COZE_VERIFICATION_BOT_ID": "verifier"})
+    assert not router.config("verification").configured
