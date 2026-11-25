@@ -19,7 +19,7 @@ Read-only independent reviewer found audit loss on generation ownership rollback
 
 ## Pending and next step
 User explicitly approved ELEC6081 excerpts/questions to api.coze.com, max1generation+1verification. Both now executed once,27.17s: generation_source=coze_quiz_agent, correct_index0 parsed/grounded; verifier B=undetermined plus overallanswerable/A => correctly rejected technical_error/inconsistent_assessment. Diagnostic live-module-check.json. No paid retry/web, no student progress changed. Prior automatic rejection resolved through user consent; limited allowance consumed.
-Published snapshot now verified same base rules; next decide deterministic MCQ aggregation; do not force-pass, rewrite verdicts or silently retry. This is successful API connectivity, not accepted realMCQ or model accuracy. Credentials not printed/committed.
+Published snapshot verified same base rules; user approved deterministic MCQ aggregation and conditional web follow-up in small offline steps. Do not force-pass, rewrite option verdicts or silently retry. This is successful API connectivity, not accepted realMCQ or model accuracy. Credentials not printed/committed.
 
 No live service currently on this new branch. Existing baseline audit site13000/15000/18000/15100 belongs to unchanged audit checkout, not new implementation. Old development8000/5100 also not this branch. Future runtime must isolate ports/data and recheck process status.
 Git LFS weights skipped; new checkout is not full vector/teacher deployment bundle. Docker/MySQL deployment deferred by team lead until all features merge.
@@ -30,9 +30,10 @@ Diagnostics D:/HKUSystem/diagnostics/verification-integration-2026-11-25: full-s
 Local commits separate parser fix, package, minimal integration. Before authorized PR refresh main, review only feature diffs, preserve group Notes tables/router/test files, re-test baseline failure set. No whole-file overwrite or credentials/runtime/LFS pointer deployment. Group reviewer merges; deployment is later separate authorization.
 
 ## 已发布验证Bot只读核查（2026-11-25）
-已选中发布版本7711669752620138501（11-24 19:17/API Success）的只读快照，确认单选汇总规则与本地一致；模型GPT-4o，温度0.1/top-p1/上下文0/最大1024/Text。实际返回违反了已发布规则，不能归因为关键规则未发布。额外本地例子未在发布提示末尾，但不能证明补上会修复。未编辑/恢复/发布/发消息/调用模型。待用户决定是否将机械汇总职责改为程序确定性计算，逐项证据判断仍由独立AI负责；不得自动修正逐项判断或强行放行。诊断published-verifier-review.json。
+发布版本7711669752620138501（11-24 19:17/API Success）只读快照确认基础汇总规则已发布；模型GPT-4o，温度0.1/top-p1/上下文0/最大1024/Text。实际不一致返回不能归因为规则未发布。未修改Coze配置或再次调用模型。诊断published-verifier-review.json。
 
 ## 联网补证小步实施进度（2026-11-25）
-用户同意联网补证方向，并要求因额度不足拆小步。已保存4步计划docs/superpowers/plans/2026-11-25-web-evidence-small-steps.md。
-第1步完成：独立aggregation.py从已验证的逐项verdict计算汇总结论和needs_web_evidence；不读取生成答案、不改变逐项判断、不调用外部服务。8项新增用例，连同协议测试39通过。现有protocol/gate没有接入该函数，网站行为未改变，联网仍未启用。
-第2步待做：保留原始响应，先完成schema/引用/特殊异常检查，再接入汇总；不能覆盖畸形题/证据冲突，判断题逻辑保持原样。第3步条件联网与至多一次复核先离线测试；第4步另定额度/材料目的地授权后限量实测。当前不追加任何模型或搜索调用。
+用户同意方向并要求因额度不足拆小步，计划docs/superpowers/plans/2026-11-25-web-evidence-small-steps.md。
+第1步已完成：aggregation.py纯函数从逐项verdict计算汇总，不读取生成答案或改变逐项判断。
+第2步已完成：verify_question启用程序汇总；原始模型输出保存raw_response，程序结论保存response_json，needs_web_evidence仅标记单选普通证据不足。原始schema/引用/覆盖校验和特殊异常优先，汇总后再次校验schema；TF保持原判断。13项新增回归与全部验证模块专项合计83通过（5.06s），包含本地HTTP替身测试。未重跑全仓库套件，旧256通过/6基线失败结果早于本步骤。未调用真实模型或搜索服务。
+下一步只做第3步：在单选仍有不确定选项且开关开启时，至多一次检索/3来源和一次独立复核；先离线替身测试。现有开关默认关闭，条件补证尚未实现，不能声称已联网解决问题。第4步限量真实验收需另定额度/材料目的地授权。

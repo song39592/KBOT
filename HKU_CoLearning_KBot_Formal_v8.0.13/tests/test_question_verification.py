@@ -251,3 +251,89 @@ def test_separate_verifier_does_not_enable_ai_when_disabled():
     router = VerificationRouter(Mock(), {"COZE_ENABLED": False, "COZE_API_BASE": "https://api.test",
                                         "COZE_TOKEN": "secret", "COZE_VERIFICATION_BOT_ID": "verifier"})
     assert not router.config("verification").configured
+
+
+@pytest.mark.parametrize("verdicts,assessment,expected_answer,needs_web", [
+    (["supported", "undetermined", "contradicted", "contradicted"], "insufficient_evidence", None, True),
+    (["supported", "supported", "contradicted", "contradicted"], "ambiguous", None, False),
+    (["contradicted"] * 4, "invalid", None, False),
+])
+def test_runtime_aggregates_mcq_without_changing_raw_option_judgments(verdicts, assessment, expected_answer, needs_web):
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    original = answer(req)
+    for entry, verdict in zip(original["option_assessments"], verdicts):
+        entry["verdict"] = verdict
+    router = router_for(original)
+    raw = router.request.return_value.content
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt")
+    assert result.status == "pending_review"
+    assert result.error_code == ""
+    assert result.response["assessment"] == assessment
+    assert result.response["answer"] == expected_answer
+    assert result.response["option_assessments"] == original["option_assessments"]
+    assert result.raw_response == raw
+    assert result.needs_web_evidence is needs_web
+    assert quiz["correct_index"] == 0
+    assert router.request.call_count == 1
+
+
+@pytest.mark.parametrize("issue,assessment", [
+    ("malformed_question", "invalid"), ("malformed_options", "invalid"),
+    ("ambiguous_wording", "ambiguous"), ("evidence_conflict", "insufficient_evidence"),
+])
+def test_runtime_aggregation_keeps_special_conditions(issue, assessment):
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    original = answer(req)
+    original.update(assessment=assessment, answer=None, issues=[issue])
+    result = verify_question(quiz, package, router_for(original), "student", "r", generator_model="gemini", verifier_model="gpt")
+    assert result.status == "pending_review"
+    assert result.response == original
+    assert result.needs_web_evidence is False
+
+
+@pytest.mark.parametrize("mutation,code", [
+    ("unknown_ref", "unknown_evidence_reference"), ("duplicate", "option_coverage_mismatch"),
+    ("schema", "invalid_response_schema"), ("missing_evidence", "false_missing_evidence"),
+])
+def test_runtime_aggregation_preserves_protocol_rejections(mutation, code):
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    original = answer(req)
+    original["option_assessments"][1]["verdict"] = "undetermined"
+    if mutation == "unknown_ref":
+        original["option_assessments"][0]["evidence_ids"] = ["W999"]
+    elif mutation == "duplicate":
+        original["option_assessments"][1] = copy.deepcopy(original["option_assessments"][0])
+    elif mutation == "schema":
+        original["option_assessments"][1]["verdict"] = "false"
+    else:
+        original.update(assessment="insufficient_evidence", answer=None, issues=["missing_evidence"])
+    result = verify_question(quiz, package, router_for(original), "student", "r", generator_model="gemini", verifier_model="gpt")
+    assert result.status == "technical_error"
+    assert result.error_code == code
+
+
+
+def test_runtime_summary_cannot_pass_without_required_summary_citations():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    original = answer(req)
+    original.update(assessment="insufficient_evidence", answer=None,
+                    issues=["insufficient_evidence"], evidence_ids=[])
+    result = verify_question(quiz, package, router_for(original), "student", "r", generator_model="gemini", verifier_model="gpt")
+    assert result.status == "technical_error"
+    assert result.error_code == "invalid_response_schema"
+
+
+def test_runtime_summary_uses_option_verdicts_before_comparing_private_key():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    original = answer(req, "B")
+    original["answer"] = "A"
+    result = verify_question(quiz, package, router_for(original), "student", "r", generator_model="gemini", verifier_model="gpt")
+    assert result.status == "pending_review"
+    assert result.response["answer"] == "B"
+    assert json.loads(result.raw_response)["answer"] == "A"
+    assert quiz["correct_index"] == 0

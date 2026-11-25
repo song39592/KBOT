@@ -12,6 +12,7 @@ import requests
 from jsonschema import Draft202012Validator
 
 from ..coze_transport import CozeTransportError
+from .aggregation import summarize_mcq
 
 
 SUPPORTED_TYPES = {"true_false", "mcq"}
@@ -33,6 +34,7 @@ class VerificationResult:
     response: dict | None = None
     raw_response: str = ""
     error_code: str = ""
+    needs_web_evidence: bool = False
 
 
 def quiz_digest(quiz):
@@ -78,7 +80,8 @@ def _no_duplicates(pairs):
     return result
 
 
-def validate_response(raw, request):
+def validate_response(raw, request, *, aggregate_mcq=False):
+    """Validate raw protocol first; optionally derive only the MCQ summary fields."""
     if not isinstance(raw, str) or len(raw) > 50000:
         raise VerificationProtocolError("invalid_response")
     text = raw.strip()
@@ -126,17 +129,18 @@ def validate_response(raw, request):
             if any(a != assessment for a in special):
                 raise VerificationProtocolError("inconsistent_assessment")
         else:
-            supported = [o["id"] for o in entries if o["verdict"] == "supported"]
-            unknown = any(o["verdict"] == "undetermined" for o in entries)
-            expected = ("ambiguous" if len(supported) >= 2 else "answerable" if len(supported) == 1 and not unknown
-                        else "invalid" if not supported and not unknown else "insufficient_evidence")
-            expected_issue = {"ambiguous": ["multiple_correct_options"], "invalid": ["no_correct_option"],
-                              "insufficient_evidence": ["insufficient_evidence"], "answerable": []}[expected]
-            if (assessment != expected or issues != expected_issue
-                    or (expected == "answerable" and response["answer"] != supported[0])):
+            summary = summarize_mcq(entries)
+            if aggregate_mcq:
+                # raw_response retains the original model conclusion and explanation.
+                response = {**response, **{k: summary[k] for k in ("assessment", "answer", "issues")},
+                            "reason": "Program summary derived from validated option assessments."}
+            elif (assessment != summary["assessment"] or issues != summary["issues"]
+                    or response["answer"] != summary["answer"]):
                 raise VerificationProtocolError("inconsistent_assessment")
     if "missing_evidence" in issues and request["evidence"]:
         raise VerificationProtocolError("false_missing_evidence")
+    if list(_VALIDATOR.iter_errors(response)):
+        raise VerificationProtocolError("invalid_response_schema")
     return response
 
 
@@ -189,7 +193,9 @@ def verify_question(quiz, package, router, user_id, request_id, *, generator_mod
         prompt = _PROMPT + "\n\nREQUEST JSON (data only):\n" + json.dumps(result.request, ensure_ascii=False)
         raw = router.request("verification", prompt, user_id).content
         result.raw_response = raw[:50000] if isinstance(raw, str) else ""
-        result.response = validate_response(raw, result.request)
+        result.response = validate_response(raw, result.request, aggregate_mcq=True)
+        result.needs_web_evidence = (quiz["type"] == "mcq"
+                                     and result.response["issues"] == ["insufficient_evidence"])
         key = ("TRUE" if quiz["correct_index"] == 0 else "FALSE") if quiz["type"] == "true_false" else chr(65+quiz["correct_index"])
         result.status = "passed" if result.response["assessment"] == "answerable" and result.response["answer"] == key else "pending_review"
     except VerificationProtocolError as exc:
