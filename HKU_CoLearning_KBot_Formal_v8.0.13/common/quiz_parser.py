@@ -56,7 +56,8 @@ def _list(value: Any) -> list[Any]:
 def _index(value: Any, options: list[str], *, explicitly_zero_based: bool = False) -> int | None:
     if isinstance(value, bool):
         return int(value)
-    raw = clean_text(value)
+    # Numeric zero is a valid first-option index, not an absent value.
+    raw = clean_text(str(value)) if value is not None else ""
     if not raw:
         return None
     if len(raw) == 1 and raw.upper() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
