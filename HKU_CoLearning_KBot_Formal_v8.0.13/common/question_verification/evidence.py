@@ -29,4 +29,3 @@ def build_generation_evidence(focus, chunks, terms, *, full_context=False, term_
                           "category": item.get("category")})
     return {"version": "1", "references": refs, "term_pairs": pairs,
             "focus": {**source(focus.chunk), "id": "F1", "text": focus.text}}
-

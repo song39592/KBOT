@@ -14,6 +14,8 @@ from common.feedback_builder import build_detailed_feedback, build_review_payloa
 from common.grading_engine import grade_fill_with_optional_agent, grade_objective, grade_short_answer, local_semantic_grade
 from common.knowledge_client import KnowledgeServiceError
 from common.models import QuizSession, StudentQARecord, db
+from common.question_verification.protocol import SUPPORTED_TYPES, CONTENT_NOTICE, TECHNICAL_NOTICE
+from common.question_verification.gate import verified_draft as _verified_draft, run_verification, save_verification
 from common.question_bank import pick_question
 from common.quiz_engine import QUIZ_TYPES, QuizUnavailableError, generate_quiz
 from common.quiz_parser import QuizValidationError
@@ -76,11 +78,15 @@ def _history(record: QuizSession) -> dict[str, list]:
     }
 
 
+def _run_verification(generated, request_id):
+    return run_verification(generated, request_id, agent_router(), session["student_username"])
+
+
 def _has_saved_quiz(record: QuizSession, quiz_type: str | None = None) -> bool:
     draft = _loads(record.current_quiz_json, {})
     if not isinstance(draft, dict) or not draft.get("quiz_id") or not isinstance(draft.get("quiz"), dict):
         return False
-    return not quiz_type or str(draft.get("quiz_type") or "") == quiz_type
+    return (not quiz_type or str(draft.get("quiz_type") or "") == quiz_type) and _verified_draft(record, draft)
 
 
 def _has_validated_topic(record: QuizSession) -> bool:
@@ -136,6 +142,12 @@ def _claim_generation(record: QuizSession, quiz_type: str, topic: str, request_i
     if _generation_marker(existing):
         started = float(existing.get("started_at") or 0.0)
         ttl = float(current_app.config.get("GENERATION_LOCK_TTL", 90.0))
+        if current_app.config.get("QUESTION_VERIFICATION_ENABLED"):
+            ttl = max(ttl, 3 * current_app.config.get("KNOWLEDGE_TIMEOUT", 15)
+                      + current_app.config.get("COZE_QUIZ_TIMEOUT", 25)
+                      + current_app.config.get("COZE_VERIFICATION_TIMEOUT", 45)
+                      + (current_app.config.get("VERIFICATION_WEB_TIMEOUT", 12)
+                         if current_app.config.get("QUESTION_VERIFICATION_WEB_ENABLED") else 0) + 30)
         if started and time.time() - started < ttl:
             return "pending", existing, ""
 
@@ -657,6 +669,16 @@ def generate_action():
             "recovery_hint": "You can skip this unavailable type and continue the server-controlled flow.",
         }), 422
 
+    verification_id = None
+    if current_app.config.get("QUESTION_VERIFICATION_ENABLED") and current in SUPPORTED_TYPES:
+        verification = _run_verification(generated, request_id)
+        verification_id = save_verification(generated, verification, record_id, session["student_username"])
+        if verification.status != "passed":
+            _release_generation_claim(record_id, marker_raw)  # commits audit plus marker release
+            is_content = verification.status == "pending_review"
+            return jsonify({"ok": False, "error": CONTENT_NOTICE if is_content else TECHNICAL_NOTICE,
+                            "verification_status": verification.status, "can_skip": False}), 422 if is_content else 503
+
     generation_finished_at = time.perf_counter()
     timing_text = " ".join(f"{name}={value:.3f}s" for name, value in sorted(timings.items()))
     current_app.logger.info(
@@ -687,6 +709,8 @@ def generate_action():
         "quiz_type": current,
         "fingerprint": generated.question_fingerprint,
         "coverage_exhausted": generated.coverage_exhausted,
+        "evidence_package": getattr(generated, "evidence_package", {}),
+        "verification_record_id": verification_id,
     }
     # The generation marker is the cross-process ownership token.  Only this
     # request can replace it with the final draft.
@@ -698,6 +722,10 @@ def generate_action():
     )
     if updated != 1:
         db.session.rollback()
+        if verification_id is not None:
+            # Retain completed verification without changing the newer owner's draft.
+            save_verification(generated, verification, record_id, session["student_username"], identifier=verification_id)
+            db.session.commit()
         current_app.logger.error("Generation ownership was lost request=%s session=%s", request_id, record_id)
         return jsonify({"ok": False, "error": "The question generation request was superseded. Please retry."}), 409
     db.session.commit()
@@ -794,6 +822,9 @@ def submit_action():
         return jsonify({"ok": False, "error": "This question has expired. Generate a new question."}), 409
     if draft.get("quiz_type") != current:
         return jsonify({"ok": False, "error": "This question does not belong to the current quiz step."}), 409
+
+    if not _verified_draft(record, draft):
+        return jsonify({"ok": False, "error": TECHNICAL_NOTICE}), 409
 
     quiz, student_answer = draft["quiz"], data.get("answer")
     current_app.logger.info(

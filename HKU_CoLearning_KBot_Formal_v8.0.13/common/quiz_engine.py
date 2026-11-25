@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from knowledge_service.retrieval import fingerprint, jaccard, lexical_score, tokens
@@ -12,6 +13,9 @@ from knowledge_service.retrieval import fingerprint, jaccard, lexical_score, tok
 from .config import coze_quiz_types
 from .coze_transport import AgentKind, CozeAgentRouter, CozeTransportError
 from .quiz_parser import QuizValidationError, clean_text, normalize_quiz
+
+
+logger = logging.getLogger(__name__)
 
 
 QUIZ_TYPES = ("true_false", "mcq", "matching", "fill_blank", "short_answer")
@@ -36,6 +40,7 @@ class GeneratedQuiz:
     citations: list[dict[str, Any]]
     question_fingerprint: str
     coverage_exhausted: bool
+    evidence_package: dict[str, Any] = field(default_factory=dict)
 
 
 _GENERIC_TERMS = {
@@ -1958,6 +1963,11 @@ def local_quiz(
     raise QuizUnavailableError("Unsupported exercise type.")
 
 
+def build_generation_evidence(focus, chunks, terms, *, full_context=False):
+    from .question_verification.evidence import build_generation_evidence as snapshot
+    return snapshot(focus, chunks, terms, full_context=full_context, term_filter=_meaningful_term)
+
+
 def generation_prompt(
     quiz_type: str,
     topic: str,
@@ -1966,6 +1976,7 @@ def generation_prompt(
     terms: list[dict[str, Any]],
     history: dict,
     true_false_correct_index: int | None = None,
+    evidence_package: dict[str, Any] | None = None,
 ) -> str:
     tf_index = 0 if true_false_correct_index not in {0, 1} else int(true_false_correct_index)
     schemas = {
@@ -1978,25 +1989,23 @@ def generation_prompt(
     # Keep external prompts small. The focus passage is always first, followed by
     # at most three nearby retrieved chunks. This materially reduces Coze latency
     # without weakening the backend grounding check.
-    prompt_chunks: list[dict[str, Any]] = [focus.chunk]
-    for item in chunks:
-        if clean_text(item.get("chunk_id")) == clean_text(focus.chunk.get("chunk_id")):
-            continue
-        prompt_chunks.append(item)
-        if len(prompt_chunks) >= 4:
-            break
+    package = evidence_package if evidence_package is not None else build_generation_evidence(focus, chunks, terms)
     references = "\n\n".join(
-        f"[Reference {index}] File={item.get('source_file')} | Section={item.get('section')} | Page={item.get('page')} | Chunk={item.get('chunk_id')}\n{clean_text(item.get('text'))[:800]}"
-        for index, item in enumerate(prompt_chunks, 1)
+        f"[Reference {index}] File={item.get('source_file')} | Section={item.get('section')} | Page={item.get('page')} | Chunk={item.get('chunk_id')}\n{item['text']}"
+        for index, item in enumerate(package["references"], 1)
     )
     allowed_terms = "\n".join(
         f"- {item.get('term')} :: {item.get('definition')} :: category={item.get('category')}"
-        for item in terms[:12] if _meaningful_term(item.get("term"))
+        for item in package["term_pairs"]
     )
     type_rules = {
         "mcq": (
             "Ask a natural knowledge question about a concept, function, application, relationship, or definition. "
             "Do not turn a sentence into a blank and do not use the stem 'Which course-note term correctly completes this statement?'. "
+            "The correct option must be an exact contiguous phrase copied from the FOCUS FACT, without an added prefix or paraphrase. "
+            "Make all options competing claims about the SAME property, objective, or relationship. For each distractor, a supplied fact must explicitly rule it out. "
+            "Do not use a narrower algorithm or implementation that could achieve the correct option, or a fact merely taken from a different section. "
+            "Prefer a single factual claim with clearly incompatible variations; absence from the notes is not proof that a distractor is false. "
             "All four options must be meaningful and parallel in grammatical form. Never use headings, labels, isolated generic words, "
             "questions, or fragments such as 'Class discussions: What' or 'Use'. Exactly one option must answer the question. "
             "If the source contains damaged equation text, use a concise plain-English relationship directly supported by the "
@@ -2086,11 +2095,13 @@ def generate_quiz(
         focus = _short_answer_focus(chunks, history, topic)
     else:
         focus = select_focus(chunks, history, topic)
+    evidence_package = build_generation_evidence(focus, chunks, terms)
     quiz = None
     citations: list[dict[str, Any]] = []
     source = local_source
     use_quiz_agent = bool(allow_agent and quiz_type in coze_quiz_types())
     if use_quiz_agent and router.config(AgentKind.QUIZ).configured:
+        stage = "request"
         try:
             response = router.request(
                 AgentKind.QUIZ,
@@ -2102,19 +2113,33 @@ def generate_quiz(
                     terms,
                     history,
                     true_false_correct_index=true_false_correct_index,
+                    evidence_package=evidence_package,
                 ),
                 user_id,
             )
+            stage = "normalize"
             quiz = normalize_quiz(response.content, quiz_type, focus.fact_key)
+            stage = "prepare"
             if quiz_type == "true_false" and int(quiz.get("correct_index", -1)) != true_false_correct_index:
                 raise QuizValidationError("The True/False Agent ignored the required answer balance target.")
             if quiz_type == "short_answer":
                 quiz, citations = _prepare_short_answer_quiz(quiz, focus, chunks, topic)
             else:
                 citations = [citation(focus.chunk, focus.text)]
+            stage = "grounding"
             validate_grounding(quiz, chunks, terms, focus)
             source = "coze_quiz_agent"
-        except (CozeTransportError, QuizValidationError, ValueError):
+        except (CozeTransportError, QuizValidationError, ValueError) as exc:
+            # Never log exception text, prompts, answers, headers or tracebacks.
+            # Transport causes distinguish timeout/network/HTTP failures safely.
+            cause = exc.__cause__
+            status = getattr(getattr(cause, "response", None), "status_code", None)
+            logger.warning(
+                "Quiz agent fallback type=%s stage=%s error=%s cause=%s http_status=%s",
+                quiz_type, stage, type(exc).__name__,
+                type(cause).__name__ if cause is not None else "none",
+                status if isinstance(status, int) else "none",
+            )
             quiz = None
     if quiz is None:
         try:
@@ -2135,5 +2160,7 @@ def generate_quiz(
             focus = _alternate_fill_blank_focus(focus, chunks, terms, history, topic)
             quiz, citations = local_quiz(quiz_type, focus, chunks, terms, topic)
         validate_grounding(quiz, chunks, terms, focus)
+    if source != "coze_quiz_agent":
+        evidence_package = build_generation_evidence(focus, chunks, terms, full_context=True)
     question_key = f"Q-{fingerprint(quiz.get('question'))}"
-    return GeneratedQuiz(quiz, source, focus, citations, question_key, bool(search_result.get("coverage_exhausted")))
+    return GeneratedQuiz(quiz, source, focus, citations, question_key, bool(search_result.get("coverage_exhausted")), evidence_package)

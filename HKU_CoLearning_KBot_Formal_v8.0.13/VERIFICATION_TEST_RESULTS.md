@@ -1,0 +1,31 @@
+# AI verification integration results — 2026-11-25
+
+## Implemented scope
+Generated True/False and single-answer MCQ gate, shared exact generation evidence, separate verifier client, strict JSON/schema/context consistency, private additive audit, passed-draft binding/cache/submission checks, content/technical errors, optional web lookup disabled by default. No teacher review UI/notification/automatic key correction.
+Independent package common/question_verification; defaults disabled. Minimal hooks in student app initialization/exercise and generation evidence. Public numeric correct_index=0 parser fix is a separate commit and preserves global clean_text. Numeric submitted-answer grading and unrelated baseline issues intentionally unchanged.
+
+## Verified
+- Latest main baseline d040755: 194 passed,6 failed,30 subtests passed.
+- Final implementation: 256 passed,6 failed,30 subtests passed (153.24s). Exact failing-case sets equal;62 new checks passed.
+- Real local HTTP tests with explicitly fake verifier: TF/MCQ pass and subsequent submission/score/advance, content block422, invalid protocol503, cache reuse with no duplicate request, no answer/explanation leak. These do not claim real provider quality.
+- Migration-only initialization retains team Notes/bank tables and registers additive verification table.
+- Independent read-only reviewer found ownership-loss audit rollback; failing test reproduced it, minimal fix retains audit without overwriting newer owner's draft.146 targeted tests passed after fix; final full suite includes regression.
+- 18 protected team files are byte-identical to baseline checkout: shared models/router/student services, Notes/DeepSeek/UI, teacher/bank, existing test_core and Notes tests, Home, Compose. Protected file evidence: diagnostics/verification-integration-2026-11-25/preserved-team-files.json.
+- Python package syntax, pip check and diff whitespace check (Windows CR-at-EOL) pass.
+
+## Real provider check after explicit user consent
+User explicitly authorized sending selected ELEC6081 excerpts and generated questions to api.coze.com, limited to one generation and one verification. Both tasks executed once; no automatic retry/web search. Existing locally supplied credentials stayed in memory and were not printed/committed. Elapsed27.17s.
+Generation source coze_quiz_agent; complete MCQ with numeric correct_index=0 passed parsing/grounding. Independent verifier returned B=undetermined but assessment=answerable/answerA, which violates the existing contract. Module correctly returned technical_error/inconsistent_assessment and did not allow this item. This proves real generator/verifier API connectivity, not an end-to-end accepted MCQ or model accuracy.
+Private diagnostic: diagnostics/verification-integration-2026-11-25/live-module-check.json. No student session/history was changed (diagnostic used isolated in-memory app).
+Earlier automatic approval rejection was resolved by explicit user material/destination consent. The limited authorization is now consumed; do not start more model tasks without a new agreed test scope. Next examine the verifier Bot published prompt/settings versus current contract; do not weaken gate or replace its verdict to force a pass.
+Actual underlying model identity, provider reliability/semantic quality, real vector inference, and production Docker/MySQL remain unvalidated. Team lead schedules deployment after all functions merge.
+
+## Merge/handoff
+Local branch codex/question-verification from d040755 in D:/HKUSystem/KBOT-ai-verification-2026-11-25. Original D:/HKUSystem/KBOT, audit baseline and yesterday's verification copy retained. No push/PR/merge or production change.
+Local commits separate parser fix, independent package, and exercise integration/tests/docs. Before an authorized PR, refresh main, review shared hook diffs, rerun relevant baseline comparisons, exclude env/runtime/venv. Feature uses additive registration via student create_app, including existing migrate startup. Keep Notes four tables and notes_router. Never replace team modules with old copies.
+This checkout skipped LFS model weights and is not a fully packaged teacher deployment. The only currently live13000 audit site is still the unchanged baseline; do not mistake it for this new branch.
+
+## Published verifier prompt checked (2026-11-25)
+Read-only Chrome UI inspection selected published history version7711669752620138501 (2026-11-24 19:17, API Success), with prompt/settings disabled/read-only. Published GPT-4o settings:temperature0.1/top-p1/context0/max1024/Text.
+The published prompt explicitly already requires exactly one supported and ALL others contradicted for answerable, otherwise insufficient evidence (subject to listed exceptions). This matches the local guard. Therefore this captured inconsistency is an instruction-adherence failure, not evidence the base rule was absent from the published version. Additional local consistency examples are absent from published prompt, but their absence does not establish the cause or that publishing them fixes it.
+No prompt/config edit, Revert, Publish, debug send or new model call was performed. Diagnostics:published-verifier-review.json. Next design decision: retain strict rejection or move mechanical MCQ aggregation to deterministic code from independent per-option verdicts. Such a change must preserve raw responses and never invent evidence or change per-option verdicts; do not silently implement it as an answer repair. User has not yet agreed to this responsibility change.

@@ -22,4 +22,3 @@ class QuestionVerificationRecord(db.Model):
     web_requested = db.Column(db.Boolean, nullable=False, default=False)
     generation_source = db.Column(db.String(32), nullable=False, default="")
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
-
