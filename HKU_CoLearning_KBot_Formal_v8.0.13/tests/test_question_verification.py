@@ -35,6 +35,13 @@ def answer(request, key="A"):
             "reason": "The evidence establishes the answer.", "evidence_ids": ["R1"]}
 
 
+def uncertain_answer(request, key="A"):
+    result = answer(request, key)
+    result["option_assessments"][1]["verdict"] = "undetermined"
+    result["option_assessments"][1]["reason"] = "The supplied evidence does not settle this option."
+    return result
+
+
 def router_for(response):
     router = Mock()
     router.config.side_effect = lambda kind: SimpleNamespace(
@@ -132,11 +139,16 @@ def test_web_search_sends_no_answer_or_course_text_and_preserves_real_sources():
 
 def test_web_failure_does_not_silently_claim_offline_verification_pass():
     quiz, package = sample()
-    router = router_for({})
+    request = build_verification_request(quiz, package, "r")
+    router = router_for(uncertain_answer(request))
     def failed(_): raise RuntimeError("search unavailable")
     res = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=failed)
     assert res.status == "technical_error"
-    router.request.assert_not_called()
+    assert res.error_code == "verification_dependency_failed"
+    assert router.request.call_count == 1
+    assert res.needs_web_evidence is True
+    assert res.response["assessment"] == "insufficient_evidence"
+    assert json.loads(res.raw_response)["option_assessments"][1]["verdict"] == "undetermined"
 
 
 @pytest.mark.parametrize("change", ["duplicate_id", "foreign_citation", "inconsistent_summary", "tf_nonempty", "nonfinite", "duplicate_json_key"])
@@ -160,15 +172,107 @@ def test_response_cannot_bypass_context_checks(change):
 def test_retrieved_web_evidence_reaches_model_and_is_retained_for_audit():
     quiz, package = sample()
     req = build_verification_request(quiz, package, "r")
-    response = answer(req)
+    web = [{"id": "W1", "origin": "web", "url": "https://example.edu/course", "text": "Three folds train when K=4.", "source_file": "Course", "page": None}]
+    web_req = build_verification_request(quiz, package, "r", web)
+    response = answer(web_req)
     response["option_assessments"][0]["evidence_ids"] = ["W1"]
     response["evidence_ids"] = ["W1"]
     router = router_for(response)
-    web = [{"id": "W1", "origin": "web", "url": "https://example.edu/course", "text": "Three folds train when K=4.", "source_file": "Course", "page": None}]
+    initial = uncertain_answer(req)
+    router.request.side_effect = [SimpleNamespace(content=json.dumps(initial)),
+                                  SimpleNamespace(content=json.dumps(response))]
     result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=lambda _: web)
     assert result.status == "passed"
     assert result.request["evidence"][-1] == web[0]
-    assert "https://example.edu/course" in router.request.call_args.args[1]
+    assert "https://example.edu/course" in router.request.call_args_list[1].args[1]
+    assert "https://example.edu/course" not in router.request.call_args_list[0].args[1]
+    assert router.request.call_count == 2
+    assert json.loads(result.raw_response)["initial"] == json.dumps(initial)
+    assert json.loads(result.raw_response)["web_recheck"] == json.dumps(response)
+
+
+def test_web_search_is_not_used_when_first_verdict_is_already_decisive():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    router = router_for(answer(req))
+    search = Mock()
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=search)
+    assert result.status == "passed"
+    search.assert_not_called()
+    assert router.request.call_count == 1
+
+
+def test_web_recheck_remains_blocked_when_uncertainty_is_not_resolved():
+    quiz, package = sample()
+    req = build_verification_request(quiz, package, "r")
+    web = [{"id": "W1", "origin": "web", "url": "https://example.edu/course", "text": "Relevant but incomplete evidence.", "source_file": "Course", "page": None}]
+    web_req = build_verification_request(quiz, package, "r", web)
+    router = router_for({})
+    router.request.side_effect = [SimpleNamespace(content=json.dumps(uncertain_answer(req))),
+                                  SimpleNamespace(content=json.dumps(uncertain_answer(web_req)))]
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=lambda _: web)
+    assert result.status == "pending_review"
+    assert result.needs_web_evidence is True
+    assert router.request.call_count == 2
+
+
+def test_invalid_initial_response_is_retained_for_audit():
+    quiz, package = sample()
+    router = router_for({})
+    router.request.return_value = SimpleNamespace(content="not-json")
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt")
+    assert result.status == "technical_error"
+    assert result.error_code == "invalid_json"
+    assert result.raw_response == "not-json"
+
+
+def test_invalid_web_recheck_is_retained_without_response_mismatch():
+    quiz, package = sample()
+    initial_req = build_verification_request(quiz, package, "r")
+    web = [{"id": "W1", "origin": "web", "url": "https://example.edu/course", "text": "Incomplete evidence.", "source_file": "Course", "page": None}]
+    router = router_for({})
+    initial_raw = json.dumps(uncertain_answer(initial_req))
+    router.request.side_effect = [SimpleNamespace(content=initial_raw), SimpleNamespace(content="not-json")]
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=lambda _: web)
+    audit = json.loads(result.raw_response)
+    assert result.status == "technical_error"
+    assert result.error_code == "invalid_json"
+    assert result.response is None
+    assert audit["initial"] == initial_raw
+    assert audit["web_recheck"] == "not-json"
+
+
+def test_failed_web_recheck_transport_marks_missing_second_raw_without_mismatch():
+    quiz, package = sample()
+    initial_req = build_verification_request(quiz, package, "r")
+    web = [{"id": "W1", "origin": "web", "url": "https://example.edu/course", "text": "Incomplete evidence.", "source_file": "Course", "page": None}]
+    router = router_for({})
+    initial_raw = json.dumps(uncertain_answer(initial_req))
+    router.request.side_effect = [SimpleNamespace(content=initial_raw), CozeTransportError("upstream unavailable")]
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=lambda _: web)
+    audit = json.loads(result.raw_response)
+    assert result.status == "technical_error"
+    assert result.error_code == "verifier_unavailable"
+    assert result.response is None
+    assert audit["initial"] == initial_raw
+    assert audit["web_recheck"] is None
+
+
+def test_two_round_raw_audit_fits_mysql_text_byte_limit_and_marks_truncation():
+    quiz, package = sample()
+    initial_req = build_verification_request(quiz, package, "r")
+    web = [{"id": "W1", "origin": "web", "url": "https://example.edu/course", "text": "Three folds train when K=4.", "source_file": "Course", "page": None}]
+    web_req = build_verification_request(quiz, package, "r", web)
+    initial_raw = json.dumps(uncertain_answer(initial_req)) + (" " * 33000)
+    final_raw = json.dumps(answer(web_req)) + (" " * 33000)
+    router = router_for({})
+    router.request.side_effect = [SimpleNamespace(content=initial_raw), SimpleNamespace(content=final_raw)]
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=lambda _: web)
+    audit = json.loads(result.raw_response)
+    assert result.status == "passed"
+    assert len(result.raw_response.encode("utf-8")) <= 64000
+    assert audit["truncated"]["initial"] is True
+    assert audit["truncated"]["web_recheck"] is True
 
 
 def test_all_web_results_empty_or_insecure_fail_closed():
@@ -190,15 +294,21 @@ def test_true_false_cannot_report_multiple_correct_options():
 def test_actual_retrieved_web_evidence_is_available_and_persistable_for_model():
     quiz, package = sample()
     web = [{"id": "W1", "origin": "web", "url": "https://example.edu/cv", "source_file": "CV", "page": None, "text": "Three folds train in four-fold CV."}]
-    req = build_verification_request(quiz, package, "r", web)
-    result_data = answer(req)
+    initial_req = build_verification_request(quiz, package, "r")
+    web_req = build_verification_request(quiz, package, "r", web)
+    result_data = answer(web_req)
     result_data["option_assessments"][0]["evidence_ids"] = ["W1"]
     result_data["evidence_ids"] = ["W1"]
     router = router_for(result_data)
-    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=lambda _: web)
+    router.request.side_effect = [SimpleNamespace(content=json.dumps(uncertain_answer(initial_req))),
+                                  SimpleNamespace(content=json.dumps(result_data))]
+    search = Mock(return_value=web)
+    result = verify_question(quiz, package, router, "student", "r", generator_model="gemini", verifier_model="gpt", web_search=search)
     assert result.status == "passed"
     assert result.request["evidence"][-1]["url"] == "https://example.edu/cv"
-    assert "W1" in router.request.call_args.args[1]
+    assert "W1" in router.request.call_args_list[1].args[1]
+    search.assert_called_once_with(quiz)
+    assert router.request.call_count == 2
 
 
 def test_ambiguity_and_conflicting_sources_are_held_for_review():

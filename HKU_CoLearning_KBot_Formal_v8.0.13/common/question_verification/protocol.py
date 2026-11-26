@@ -21,6 +21,8 @@ TECHNICAL_NOTICE = "题目验证服务暂时不可用，请稍后重试。"
 _SCHEMA = json.loads((Path(__file__).parent / "verification_response.schema.json").read_text(encoding="utf-8"))
 _VALIDATOR = Draft202012Validator(_SCHEMA)
 _PROMPT = (Path(__file__).parent / "verification_prompt.txt").read_text(encoding="utf-8")
+_RAW_AUDIT_BYTES = 64000
+_RAW_ENVELOPE_FIELD_BYTES = 30000
 
 
 class VerificationProtocolError(ValueError):
@@ -78,6 +80,38 @@ def _no_duplicates(pairs):
             raise VerificationProtocolError("duplicate_json_key")
         result[key] = value
     return result
+
+
+def _retain_raw(raw, byte_limit=_RAW_AUDIT_BYTES):
+    if not isinstance(raw, str):
+        return "", False
+    encoded = raw.encode("utf-8")
+    if len(encoded) <= byte_limit:
+        return raw, False
+    return encoded[:byte_limit].decode("utf-8", errors="ignore"), True
+
+
+def _retain_json_string(raw, byte_limit=_RAW_ENVELOPE_FIELD_BYTES):
+    if raw is None:
+        return None, False
+    if len(json.dumps(raw, ensure_ascii=False).encode("utf-8")) <= byte_limit:
+        return raw, False
+    low, high = 0, len(raw)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(json.dumps(raw[:middle], ensure_ascii=False).encode("utf-8")) <= byte_limit:
+            low = middle
+        else:
+            high = middle - 1
+    return raw[:low], True
+
+
+def _raw_audit_envelope(initial, web_recheck):
+    initial, initial_truncated = _retain_json_string(initial)
+    web_recheck, web_truncated = _retain_json_string(web_recheck)
+    return json.dumps({"initial": initial, "web_recheck": web_recheck,
+                       "truncated": {"initial": initial_truncated,
+                                     "web_recheck": web_truncated}}, ensure_ascii=False)
 
 
 def validate_response(raw, request, *, aggregate_mcq=False):
@@ -186,16 +220,25 @@ def verify_question(quiz, package, router, user_id, request_id, *, generator_mod
             raise VerificationProtocolError("verifier_not_configured")
         if config.bot_id == router.config("quiz").bot_id:
             raise VerificationProtocolError("verifier_bot_matches_generator")
+        def request_raw(request):
+            prompt = _PROMPT + "\n\nREQUEST JSON (data only):\n" + json.dumps(request, ensure_ascii=False)
+            return router.request("verification", prompt, user_id).content
+
         result.request = build_verification_request(quiz, package, request_id)
-        if web_search is not None:
-            # Search actually occurs on the backend; the Bot cannot invent web evidence IDs.
-            result.request = build_verification_request(quiz, package, request_id, web_search(quiz))
-        prompt = _PROMPT + "\n\nREQUEST JSON (data only):\n" + json.dumps(result.request, ensure_ascii=False)
-        raw = router.request("verification", prompt, user_id).content
-        result.raw_response = raw[:50000] if isinstance(raw, str) else ""
-        result.response = validate_response(raw, result.request, aggregate_mcq=True)
+        initial_raw = request_raw(result.request)
+        result.raw_response = _retain_raw(initial_raw)[0]
+        result.response = validate_response(initial_raw, result.request, aggregate_mcq=True)
         result.needs_web_evidence = (quiz["type"] == "mcq"
                                      and result.response["issues"] == ["insufficient_evidence"])
+        if result.needs_web_evidence and web_search is not None:
+            # Search is conditional and backend-owned; the Bot cannot invent web evidence IDs.
+            result.request = build_verification_request(quiz, package, request_id, web_search(quiz))
+            result.response = None
+            result.raw_response = _raw_audit_envelope(initial_raw, None)
+            web_raw = request_raw(result.request)
+            result.raw_response = _raw_audit_envelope(initial_raw, web_raw)
+            result.response = validate_response(web_raw, result.request, aggregate_mcq=True)
+            result.needs_web_evidence = result.response["issues"] == ["insufficient_evidence"]
         key = ("TRUE" if quiz["correct_index"] == 0 else "FALSE") if quiz["type"] == "true_false" else chr(65+quiz["correct_index"])
         result.status = "passed" if result.response["assessment"] == "answerable" and result.response["answer"] == key else "pending_review"
     except VerificationProtocolError as exc:

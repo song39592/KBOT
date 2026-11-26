@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -36,6 +37,14 @@ def generated():
     return GeneratedQuiz({"type": "true_false", "question": chunk["text"], "options": ["True", "False"],
                           "correct_index": 0, "explanation": "PRIVATE"}, "coze_quiz_agent", focus, [], "fp1", False,
                          build_generation_evidence(focus, [chunk], []))
+
+
+def generated_mcq():
+    item = generated()
+    return replace(item, quiz={"type": "mcq", "question": "Which statement is supported?",
+                               "options": ["Coefficients may change over time.", "Coefficients are always zero.",
+                                           "Filters have no coefficients.", "Time never changes."],
+                               "correct_index": 0, "explanation": "PRIVATE"})
 
 
 @pytest.mark.parametrize("status,http,notice", [("passed", 200, None), ("pending_review", 422, CONTENT_NOTICE), ("technical_error", 503, TECHNICAL_NOTICE)])
@@ -131,15 +140,25 @@ def test_malformed_search_success_is_saved_as_technical_error_without_lock(app, 
                       QUESTION_VERIFICATION_WEB_ENABLED=True, TAVILY_API_KEY="dummy")
     router = Mock()
     router.config.side_effect = lambda kind: SimpleNamespace(configured=True, bot_id="quiz" if kind == AgentKind.QUIZ else "verify")
+    router.request.return_value = SimpleNamespace(content=json.dumps({
+        "schema_version": "1.2", "question_type": "mcq", "option_assessments": [
+            {"id": "A", "verdict": "supported", "reason": "R1 supports this.", "evidence_ids": ["R1"]},
+            {"id": "B", "verdict": "undetermined", "reason": "The evidence does not settle this.", "evidence_ids": []},
+            {"id": "C", "verdict": "contradicted", "reason": "R1 contradicts this.", "evidence_ids": ["R1"]},
+            {"id": "D", "verdict": "contradicted", "reason": "R1 contradicts this.", "evidence_ids": ["R1"]}],
+        "assessment": "insufficient_evidence", "answer": None, "issues": ["insufficient_evidence"],
+        "reason": "One option remains unresolved.", "evidence_ids": ["R1"]}))
     app.extensions["coze_agent_router"] = router
     client = client_for(app)
+    with client.session_transaction() as session:
+        session["quiz_current_type"] = "mcq"
     with patch("student_app.blueprints.exercise.pick_question", return_value=None), patch(
-        "student_app.blueprints.exercise._generate_with_recovery", return_value=(generated(), {}, True)
+        "student_app.blueprints.exercise._generate_with_recovery", return_value=(generated_mcq(), {}, True)
     ), patch("common.question_verification.gate.verification_router", return_value=router), patch("common.question_verification.protocol.requests.post") as post:
         post.return_value.json.return_value = payload
-        response = client.post("/api/exercise/generate", json={"quiz_type": "true_false"})
+        response = client.post("/api/exercise/generate", json={"quiz_type": "mcq"})
     assert response.status_code == 503
-    router.request.assert_not_called()
+    assert router.request.call_count == 1
     with app.app_context():
         assert QuestionVerificationRecord.query.one().status == "technical_error"
         assert json.loads(db.session.get(QuizSession, "session1").current_quiz_json) == {}
