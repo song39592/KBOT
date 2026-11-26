@@ -4,8 +4,8 @@
 2026-11-25 user authorized minimal numeric-zero model-index fix and modular AI verification integration after baseline audit. Scope generated TF/single-answer MCQ only; preserve Notes, teacher bank, Home and deployment. No remote push/PR/merge or production changes authorized.
 
 ## Paths and version
-Working branch codex/question-verification at D:/HKUSystem/KBOT-ai-verification-2026-11-25; base d040755b2556299043542cc41497b668c7f0b0c6. App subdirHKU_CoLearning_KBot_Formal_v8.0.13.
-Baseline D:/HKUSystem/KBOT-upstream-audit-2026-11-25 remains clean. Original D:/HKUSystem/KBOT and old KBOT-verification-dev preserved.
+Current integration worktree C:/Users/41839/.codex/worktrees/32b8/KBOT on branch codex/question-verification-current; base is current GitHub main d040755b2556299043542cc41497b668c7f0b0c6. App subdir HKU_CoLearning_KBot_Formal_v8.0.13.
+Original D:/HKUSystem/KBOT, previous D:/HKUSystem/KBOT-ai-verification-2026-11-25 and old KBOT-verification-dev are preserved. No remote push/PR/merge has been performed.
 
 ## Decisions and modules
 common/question_verification owns protocol/schema/prompt, exact evidence snapshots, private audit model, settings, independent client and gate. No modifications to team common/models.py, common/coze_transport.py, student_app/services.py, Notes/DeepSeek/bank/Home/test_core.py.
@@ -13,8 +13,10 @@ Student init registers additive model before create_all, including migration-onl
 Default feature/web off. Only answerable+same key passes; content pending_review, protocol/service technical_error. Model declarations checked but not proven actual identity. No automatic answer correction/teacher approval/notification.
 Public _index fix preserves numeric0 locally; global clean_text and numeric submitted0 grading left unchanged by scope.
 
+Dr. Wu confirmed on2026-11-26: when initial course-only verification fails solely for insufficient evidence, a later web-assisted verification that is answerable and agrees with the generated key should be shown directly to students; it does not wait for teacher approval. Uncertain/conflicting/invalid results remain blocked for teacher checking. Current main represents MCQ with one integer correct_index, so this branch supports TF and current single-answer MCQ only. Do not speculate a multi-answer schema; after the team merges that feature, adapt only common/question_verification and the minimum integration boundary against the new contract.
+
 ## Verified
-Baseline194passed/6failed/30subtests. Final256passed/6samefailures/30subtests;62 new checks passed.146 targeted pass after review fix. Actual HTTP with fake verifier tests pass/block/error/cache/private boundary and post-pass score/advancement.18 protected team files byte-identical to baseline. Package syntax, dependency and diff checks passed.
+Current GitHub main d040755 baseline:194passed/6failed/30subtests. Current branch final:283passed/6samefailures/30subtests in158.04s; complete verification-specific suite89passed in5.20s. Actual HTTP with fake verifier tests pass/block/error/cache/private boundary and post-pass score/advancement.18 protected team files were byte-identical in the original comparison; recheck current diff boundaries before merge. Package dependencies install cleanly in ignored local .venv and pip check passes.
 Read-only independent reviewer found audit loss on generation ownership rollback; regression failed then fixed. Completed audit preserved without replacing newer draft. No other concrete important finding.
 
 ## Pending and next step
@@ -36,4 +38,6 @@ Local commits separate parser fix, package, minimal integration. Before authoriz
 用户同意方向并要求因额度不足拆小步，计划docs/superpowers/plans/2026-11-25-web-evidence-small-steps.md。
 第1步已完成：aggregation.py纯函数从逐项verdict计算汇总，不读取生成答案或改变逐项判断。
 第2步已完成：verify_question启用程序汇总；原始模型输出保存raw_response，程序结论保存response_json，needs_web_evidence仅标记单选普通证据不足。原始schema/引用/覆盖校验和特殊异常优先，汇总后再次校验schema；TF保持原判断。13项新增回归与全部验证模块专项合计83通过（5.06s），包含本地HTTP替身测试。未重跑全仓库套件，旧256通过/6基线失败结果早于本步骤。未调用真实模型或搜索服务。
-第3步已完成：仅普通单选首轮证据不足且开关开启时执行至多1次搜索/3来源和1次复核；TF、首轮可判定题和特殊异常不搜索。补证后仍不足、多解或key不一致不放行；搜索/复核失败按技术错误处理。双轮原文以有界JSON envelope审计，第二轮无返回显式为null，避免请求/响应错配及MySQL TEXT超限。专项89通过；最终全套283通过/6项与既有基线相同失败/30子测试。没有真实模型/搜索调用。第4步限量真实验收仍需另定额度和材料外发授权。
+第3步已完成：仅普通单选首轮证据不足且开关开启时执行至多1次搜索/3来源和1次复核；TF、首轮可判定题和特殊异常不搜索。补证后仍不足、多解或key不一致不放行；搜索/复核失败按技术错误处理。双轮原文以有界JSON envelope审计，第二轮无返回显式为null，避免请求/响应错配及MySQL TEXT超限。专项89通过；最终全套283通过/6项与既有基线相同失败/30子测试。
+
+第4步已完成：经用户明确授权，复用既有ELEC6081单选题，实际generation=0/search=1/verification=1。Tavily basic search返回3个HTTPS来源，已发布Coze验证器返回answerable/A/无issues，与生成key A一致，最终passed，耗时11.75s，诊断未含凭据。验证器逐项仅引用课程证据R1-R4/F1，未引用W1-W3，因此该次证明搜索、请求拼装、复核协议和直接放行路径可运行，但不能证明网页证据对结论有因果作用。为遵守一次复核额度，本次没有实时重复首轮验证；自动触发由第3步离线测试覆盖。诊断D:/HKUSystem/diagnostics/verification-integration-2026-11-25/live-web-recheck-2026-11-26-run3.json。
