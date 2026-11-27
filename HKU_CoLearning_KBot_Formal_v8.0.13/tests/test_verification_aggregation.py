@@ -38,3 +38,13 @@ def test_multiple_answer_summary_requires_a_complete_supported_set(
     assert (result["assessment"], result["answer"], result["needs_web_evidence"]) == (
         assessment, answer, needs_web,
     )
+
+
+def test_multiple_answer_summary_canonicalizes_verifier_option_order():
+    entries = [
+        {"id": "C", "verdict": "supported"},
+        {"id": "A", "verdict": "supported"},
+        {"id": "D", "verdict": "contradicted"},
+        {"id": "B", "verdict": "contradicted"},
+    ]
+    assert summarize_mcq(entries, multiple_answers=True)["answer"] == ["A", "C"]

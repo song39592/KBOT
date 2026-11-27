@@ -13,7 +13,7 @@ def summarize_mcq(entries, *, multiple_answers=False):
         raise ValueError("Invalid option ID or verdict.")
     if len({entry["id"] for entry in entries}) != len(entries):
         raise ValueError("Duplicate option IDs.")
-    supported = [entry["id"] for entry in entries if entry["verdict"] == "supported"]
+    supported = sorted(entry["id"] for entry in entries if entry["verdict"] == "supported")
     unknown = any(entry["verdict"] == "undetermined" for entry in entries)
     if multiple_answers and len(supported) >= 2 and not unknown:
         assessment, answer, issues = "answerable", supported, []
