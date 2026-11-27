@@ -70,6 +70,7 @@ def test_verification_over_real_http_preserves_private_boundary(monkeypatch, tmp
     app=create_app({"TESTING":True,"SECRET_KEY":"local-test","SQLALCHEMY_DATABASE_URI":f"sqlite:///{tmp_path/'http.db'}",
                     "COZE_ENABLED":True,"COZE_TOKEN":"dummy-local-token","COZE_QUIZ_BOT_ID":"generator-bot",
                     "COZE_VERIFICATION_BOT_ID":"verifier-bot","QUESTION_VERIFICATION_ENABLED":True,
+                        "QUESTION_VERIFICATION_WEB_ENABLED":False,
                     "QUESTION_VERIFICATION_GENERATOR_MODEL":"generator-model","QUESTION_VERIFICATION_MODEL":"verifier-model"},enabled_modules={"exercise"})
     app.extensions["knowledge_client"]=SimpleNamespace(chapters=lambda:[{"id":"chapter1","title":"Fixture"}])
     try:
