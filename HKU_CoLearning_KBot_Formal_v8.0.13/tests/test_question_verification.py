@@ -50,6 +50,40 @@ def router_for(response):
     return router
 
 
+def multiple_sample():
+    quiz, package = sample()
+    quiz.update(
+        question="Which fold counts are valid examples?",
+        options=["3", "1", "4", "2", "5"],
+        correct_indices=[0, 2],
+    )
+    quiz.pop("correct_index")
+    return quiz, package
+
+
+def multiple_answer(request, supported=("A", "C")):
+    return {
+        "schema_version": "1.2",
+        "question_type": "mcq",
+        "option_assessments": [
+            {
+                "id": option["id"],
+                "verdict": "supported" if option["id"] in supported else "contradicted",
+                "reason": "The supplied evidence establishes this option's status.",
+                "evidence_ids": ["R1"],
+            }
+            for option in request["options"]
+        ],
+        # The deterministic runtime must derive the set from the option verdicts,
+        # even if an older published verifier still reports the old single-answer summary.
+        "assessment": "ambiguous",
+        "answer": None,
+        "issues": ["multiple_correct_options"],
+        "reason": "More than one option is supported.",
+        "evidence_ids": ["R1"],
+    }
+
+
 
 
 def test_request_keeps_evidence_and_option_order_without_answer_leakage():
@@ -60,6 +94,50 @@ def test_request_keeps_evidence_and_option_order_without_answer_leakage():
     assert "PRIVATE EXPLANATION" not in json.dumps(req)
     assert req["evidence"][0]["text"] == package["references"][0]["text"]
     assert req["evidence"][0]["page"] == 4
+
+
+def test_multiple_answer_request_exposes_mode_without_leaking_private_key_or_count():
+    quiz, package = multiple_sample()
+    req = build_verification_request(quiz, package, "multiple-request")
+    encoded = json.dumps(req)
+    assert req["answer_mode"] == "multiple"
+    assert [option["text"] for option in req["options"]] == quiz["options"]
+    assert "correct_indices" not in encoded
+    assert "PRIVATE EXPLANATION" not in encoded
+    assert "required_answer_count" not in encoded
+
+
+def test_multiple_answer_exact_supported_set_passes_and_mismatch_blocks():
+    quiz, package = multiple_sample()
+    request = build_verification_request(quiz, package, "multiple-pass")
+    passed = verify_question(
+        quiz, package, router_for(multiple_answer(request)), "student", "multiple-pass",
+        generator_model="gemini", verifier_model="gpt",
+    )
+    assert passed.status == "passed"
+    assert passed.response["answer"] == ["A", "C"]
+
+    mismatch = verify_question(
+        quiz, package, router_for(multiple_answer(request, supported=("A", "B"))),
+        "student", "multiple-mismatch", generator_model="gemini", verifier_model="gpt",
+    )
+    assert mismatch.status == "pending_review"
+    assert mismatch.response["answer"] == ["A", "B"]
+
+
+def test_multiple_answer_uncertainty_requests_web_and_stays_blocked_without_it():
+    quiz, package = multiple_sample()
+    request = build_verification_request(quiz, package, "multiple-uncertain")
+    response = multiple_answer(request)
+    response["option_assessments"][1]["verdict"] = "undetermined"
+    response["option_assessments"][1]["evidence_ids"] = []
+    result = verify_question(
+        quiz, package, router_for(response), "student", "multiple-uncertain",
+        generator_model="gemini", verifier_model="gpt",
+    )
+    assert result.status == "pending_review"
+    assert result.needs_web_evidence is True
+    assert result.response["assessment"] == "insufficient_evidence"
 
 
 def test_true_false_request_and_response_require_empty_assessments():

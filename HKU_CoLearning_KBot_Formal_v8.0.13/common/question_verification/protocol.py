@@ -12,6 +12,7 @@ import requests
 from jsonschema import Draft202012Validator
 
 from ..coze_transport import CozeTransportError
+from ..mcq_answers import correct_indices
 from .aggregation import summarize_mcq
 
 
@@ -47,13 +48,18 @@ def quiz_digest(quiz):
 def build_verification_request(quiz, package, request_id, web_evidence=()):
     kind = quiz.get("type")
     options = quiz.get("options")
-    index = quiz.get("correct_index")
     if (kind not in SUPPORTED_TYPES or not isinstance(quiz.get("question"), str)
             or not quiz["question"].strip() or not isinstance(options, list)
-            or type(index) is not int or not 0 <= index < len(options)
-            or len(options) != (2 if kind == "true_false" else 4)
             or any(not isinstance(o, str) or not o.strip() for o in options)
             or len(set(options)) != len(options)):
+        raise VerificationProtocolError("invalid_generated_question")
+    try:
+        keys = correct_indices(quiz)
+    except ValueError as exc:
+        raise VerificationProtocolError("invalid_generated_question") from exc
+    if (kind == "true_false" and (len(options) != 2 or len(keys) != 1)) or (
+        kind == "mcq" and not 2 <= len(options) <= 5
+    ):
         raise VerificationProtocolError("invalid_generated_question")
     if not isinstance(package, dict) or not package.get("references") or not package.get("focus"):
         raise VerificationProtocolError("missing_generation_evidence")
@@ -68,9 +74,13 @@ def build_verification_request(quiz, package, request_id, web_evidence=()):
     if (any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids)
             or any(not isinstance(item.get("text"), str) or not item["text"].strip() for item in evidence)):
         raise VerificationProtocolError("invalid_evidence")
-    return {"schema_version": "1.2", "request_id": request_id, "question_type": kind,
-            "question": quiz["question"], "options": [] if kind == "true_false" else [
-                {"id": chr(65+i), "text": value} for i, value in enumerate(options)], "evidence": evidence}
+    request = {"schema_version": "1.2", "request_id": request_id, "question_type": kind,
+               "question": quiz["question"], "options": [] if kind == "true_false" else [
+                   {"id": chr(65+i), "text": value} for i, value in enumerate(options)],
+               "evidence": evidence}
+    if kind == "mcq":
+        request["answer_mode"] = "multiple" if len(keys) > 1 else "single"
+    return request
 
 
 def _no_duplicates(pairs):
@@ -163,7 +173,9 @@ def validate_response(raw, request, *, aggregate_mcq=False):
             if any(a != assessment for a in special):
                 raise VerificationProtocolError("inconsistent_assessment")
         else:
-            summary = summarize_mcq(entries)
+            summary = summarize_mcq(
+                entries, multiple_answers=request.get("answer_mode") == "multiple",
+            )
             if aggregate_mcq:
                 # raw_response retains the original model conclusion and explanation.
                 response = {**response, **{k: summary[k] for k in ("assessment", "answer", "issues")},
@@ -239,7 +251,12 @@ def verify_question(quiz, package, router, user_id, request_id, *, generator_mod
             result.raw_response = _raw_audit_envelope(initial_raw, web_raw)
             result.response = validate_response(web_raw, result.request, aggregate_mcq=True)
             result.needs_web_evidence = result.response["issues"] == ["insufficient_evidence"]
-        key = ("TRUE" if quiz["correct_index"] == 0 else "FALSE") if quiz["type"] == "true_false" else chr(65+quiz["correct_index"])
+        keys = correct_indices(quiz)
+        if quiz["type"] == "true_false":
+            key = "TRUE" if keys[0] == 0 else "FALSE"
+        else:
+            letters = [chr(65 + index) for index in keys]
+            key = letters if len(letters) > 1 else letters[0]
         result.status = "passed" if result.response["assessment"] == "answerable" and result.response["answer"] == key else "pending_review"
     except VerificationProtocolError as exc:
         result.error_code = str(exc)

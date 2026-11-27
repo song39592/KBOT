@@ -22,3 +22,19 @@ def test_summary_and_web_need_follow_option_evidence(verdicts,assessment,answer,
 def test_invalid_verdict_collections_are_rejected(entries):
     with pytest.raises(ValueError):
         summarize_mcq(entries)
+
+
+@pytest.mark.parametrize("verdicts,assessment,answer,needs_web", [
+    (["supported", "contradicted", "supported", "contradicted"], "answerable", ["A", "C"], False),
+    (["supported", "contradicted", "contradicted", "contradicted"], "insufficient_evidence", None, True),
+    (["supported", "undetermined", "supported", "contradicted"], "insufficient_evidence", None, True),
+    (["contradicted"] * 4, "invalid", None, False),
+])
+def test_multiple_answer_summary_requires_a_complete_supported_set(
+    verdicts, assessment, answer, needs_web,
+):
+    entries = [{"id": chr(65 + index), "verdict": verdict} for index, verdict in enumerate(verdicts)]
+    result = summarize_mcq(entries, multiple_answers=True)
+    assert (result["assessment"], result["answer"], result["needs_web_evidence"]) == (
+        assessment, answer, needs_web,
+    )

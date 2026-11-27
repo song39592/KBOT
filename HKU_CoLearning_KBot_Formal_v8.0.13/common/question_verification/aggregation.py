@@ -1,6 +1,6 @@
 """Pure MCQ aggregation. This does not inspect evidence or call any service."""
 
-def summarize_mcq(entries):
+def summarize_mcq(entries, *, multiple_answers=False):
     """Use validated per-option verdicts after caller checks schema/citations/conflicts.
 
     The caller must handle malformed questions and evidence conflicts separately.
@@ -15,7 +15,11 @@ def summarize_mcq(entries):
         raise ValueError("Duplicate option IDs.")
     supported = [entry["id"] for entry in entries if entry["verdict"] == "supported"]
     unknown = any(entry["verdict"] == "undetermined" for entry in entries)
-    if len(supported) >= 2:
+    if multiple_answers and len(supported) >= 2 and not unknown:
+        assessment, answer, issues = "answerable", supported, []
+    elif multiple_answers and supported:
+        assessment, answer, issues = "insufficient_evidence", None, ["insufficient_evidence"]
+    elif len(supported) >= 2:
         assessment, answer, issues = "ambiguous", None, ["multiple_correct_options"]
     elif len(supported) == 1 and not unknown:
         assessment, answer, issues = "answerable", supported[0], []

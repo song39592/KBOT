@@ -95,15 +95,17 @@
       ]
     },
     "answer": {
-      "enum": [
-        "TRUE",
-        "FALSE",
-        "A",
-        "B",
-        "C",
-        "D",
-        "E",
-        null
+      "oneOf": [
+        {
+          "enum": ["TRUE", "FALSE", "A", "B", "C", "D", "E", null]
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {"enum": ["A", "B", "C", "D", "E"]}
+        }
       ]
     },
     "issues": {
@@ -154,7 +156,7 @@
       "then": {
         "properties": {
           "answer": {
-            "type": "string"
+            "type": ["string", "array"]
           },
           "issues": {
             "maxItems": 0
@@ -203,13 +205,15 @@
       "else": {
         "properties": {
           "answer": {
-            "enum": [
-              "A",
-              "B",
-              "C",
-              "D",
-              "E",
-              null
+            "oneOf": [
+              {"enum": ["A", "B", "C", "D", "E", null]},
+              {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 5,
+                "uniqueItems": true,
+                "items": {"enum": ["A", "B", "C", "D", "E"]}
+              }
             ]
           },
           "option_assessments": {
