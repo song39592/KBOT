@@ -1,7 +1,7 @@
 # AI verification integration results — 2026-11-25
 
 ## Implemented scope
-Generated True/False and single-answer MCQ gate, shared exact generation evidence, separate verifier client, strict JSON/schema/context consistency, private additive audit, passed-draft binding/cache/submission checks, content/technical errors, optional web lookup disabled by default. No teacher review UI/notification/automatic key correction.
+Generated True/False and single-/multiple-answer MCQ gate, shared exact generation evidence, separate verifier client, strict JSON/schema/context consistency, private additive audit, passed-draft binding/cache/submission checks, content/technical errors, optional web lookup disabled by default. No teacher review UI/notification/automatic key correction.
 Independent package common/question_verification; defaults disabled. Minimal hooks in student app initialization/exercise and generation evidence. Public numeric correct_index=0 parser fix is a separate commit and preserves global clean_text. Numeric submitted-answer grading and unrelated baseline issues intentionally unchanged.
 
 ## Verified
@@ -50,3 +50,43 @@ The verifier cited only course evidence (A:R1/F1, B:R2, C:R3, D:R4), not W1-W3. 
 Dr. Wu subsequently confirmed that a web-assisted verification which passes and agrees with the generated key should be displayed directly to students; uncertain/conflicting/invalid questions stay blocked for teacher checking. Current GitHub main still uses a single integer correct_index for MCQ, so this implementation intentionally remains TF plus single-answer MCQ. Multi-answer MCQ support is deferred until the team's data contract is merged, then only this independent module and its minimum boundary should be adapted.
 
 The implementation was replayed onto a fresh local branch from current origin/main d040755. Fresh baseline:194 passed,6 failed,30 subtests. Replayed implementation: verification-specific89 passed in5.20s; full suite283 passed,6 identical baseline failures,30 subtests in158.04s. No remote push/PR/merge.
+
+## Local HTTP acceptance with live providers — 2026-11-26
+
+Tested branch commit `220854f` using temporary SQLite databases, loopback HTTP services, and synthetic GPS notes. All three True/False runs passed Coze verification, returned a student question without the answer key, scored 100, and advanced to MCQ. Duplicate generation requests reused the existing question without extra provider calls.
+
+Ordinary MCQ generation returned HTTP 409 in two runs. The generator raised a transport error before returning usable content. In the non-streaming diagnostic run, Coze acknowledged chat creation with HTTP 200 and code 0. The final provider failure cause remains undetermined. The local fallback could not construct four coherent options from the fixture, so neither ordinary attempt reached the verification gate.
+
+A controlled GPS L1 frequency question replaced the generator output in the third run. The normal student route invoked Coze, automatically invoked Tavily once, then invoked Coze again. The final response cited W1–W3, supported A, contradicted B–D and matched the expected answer. The route returned HTTP 200 directly, the cache reused the question ID, and correct submission scored 100 and advanced to Matching. Across the three runs, the counted requests were two Coze generation tasks, five Coze verification tasks, and one Tavily search. This checks real provider calls through the local HTTP flow. Normal Coze MCQ generation remains an open test item.
+
+### MCQ generation failure diagnosis and local workaround
+
+Two instrumented replays confirmed that Coze accepted chat creation with HTTP 200 and then returned task status `failed` with `last_error.code=4013` and a request frequency limit message. One replay used a 25-second pause before MCQ generation and still failed. A separate short synthetic prompt completed and returned an answer, so the service can complete some requests. The service-side limit scope and reset window are unknown. The original GPS fixture also failed the deterministic fallback's four-distinct-option requirement and yielded HTTP 409 before verification.
+
+In the isolated demo process, setting `COZE_QUIZ_TYPES=none` and using synthetic GPS notes with six explicit measurement definitions exercised normal local generation and real Coze verification. TF and MCQ both returned HTTP 200, scored 100, and advanced in sequence to MCQ and Matching. This run used zero Coze generation tasks, two Coze verification tasks, and zero Tavily searches. This setting disables Coze question generation for all types while leaving the independent verifier available. Use it in a dedicated demo process if needed. The published generator and production settings were left as configured. Revalidate the ordinary MCQ path after the provider limit is resolved.
+
+### Low-frequency MCQ recovery check — 2026-11-26
+
+After the earlier `4013` failures, one explicitly authorized low-frequency Quiz Generation task was sent with a full normal-size MCQ prompt built from synthetic GPS notes. Coze accepted it with HTTP 200/code 0 and the asynchronous task reached `completed`; no retry, Tavily call, student database or production service was involved. The persisted response contained one answer, parsed as an MCQ with four options and numeric `correct_index=0`, and passed the existing grounding validator.
+
+The same retained quiz and evidence package were then sent once to the independent verifier. It returned `answerable`, answer `A`, no issues and course evidence IDs `R1/F1`; the local gate returned `passed` without web search. This demonstrates that the ordinary generator and course-only verifier path was operational at the time of this check. It does not identify the provider's undocumented `4013` limit dimension or prove that it cannot recur.
+
+Verification-specific regression: 89 passed in 4.72s. Main `tests` suite: 229 passed, 6 failures identical to the existing baseline, and 30 subtests passed in 143.40s. `validation_tests`: 54 passed in 3.88s. Combined successful-test count therefore remains 283 with the same six known baseline failures and no new TF/MCQ/verification failure.
+
+### Isolated student TF-to-MCQ route — 2026-11-26
+
+An isolated Flask student route used a temporary SQLite database and synthetic GPS course notes. The first two fixture attempts stopped locally before any provider call because their verbs were outside the existing True/False proposition filter; replacing the synthetic wording with equivalent supported predicates corrected the fixture without changing product code. A True item then used local generation, passed the real independent verifier, hid the private answer from the student response, scored 100 and advanced to MCQ.
+
+The first ordinary MCQ used the real Quiz Agent but the course-only independent verification returned `pending_review`; the route correctly withheld the question. A second MCQ-only diagnostic enabled the approved conditional web path. It used both course and web evidence and retained a two-round audit, but the effective result remained `insufficient_evidence`: A was supported, B contradicted, and C/D undetermined. The route again withheld the question. This is the required fail-closed behavior for uncertain distractors, not a transport or application failure; it must not be force-passed or retried blindly. The diagnostic used a test-only flow-position override to avoid another TF provider call. No persistent student data, production service, Coze configuration or remote repository changed.
+
+## Multi-answer integration against merged main — 2026-11-27
+
+GitHub `main` was fetched read-only at `1cd1c5502846e02d87392be408290c7c6717180b`, which contains PR #8 head `c4c16e2`. An isolated main snapshot passed dependency checking. Its Windows baseline was `221 passed, 6 failed, 30 subtests` for `tests` plus `54 passed` for `validation_tests`; the six failed IDs were the already recorded SQLite cleanup, teacher-template/login, legacy HTTP logout and two Short Answer citation assertions.
+
+The local feature branch merged that main revision. The only textual conflict was the generated draft dictionary in `student_app/blueprints/exercise.py`; the merged `chapter_fallback` field and the verification-owned `evidence_package`/`verification_record_id` fields were all retained. Parser and teammate objective-MCQ merge checks reported `68 passed`.
+
+Verification now uses merged `common.mcq_answers.correct_indices()` for both legacy single-answer and multi-answer questions. The verifier request includes only public `answer_mode=single|multiple`, option text and evidence; it excludes `correct_index`, `correct_indices`, explanation and answer count. Deterministic aggregation returns one ID for single mode or a sorted complete supported-ID set for multiple mode. Passing requires exact equality with the private generated set. Missing, extra or undetermined options stay blocked. Ordinary incomplete evidence may use the existing single bounded Tavily search plus one verifier recheck; only a complete exact set after recheck passes.
+
+TDD evidence: seven new protocol cases first failed on the single-answer implementation, then focused tests passed. Final self-review separately reproduced a false mismatch when supported option verdicts arrived in non-canonical order, added a regression, and fixed the aggregation order. Final verification-specific suite: `102 passed`. Real loopback HTTP plus teammate MCQ tests verified passed display, blocked mismatch/uncertainty, private response, cache reuse, `[2,0]` order-insensitive submission, score 100 and advancement; the combined targeted run reported `123 passed`.
+
+Final local regression: `pip check` passed; main `tests` reported `323 passed, 6 failed, 30 subtests` in 336.62s; `validation_tests` reported `54 passed`. Combined successful-test count is `377`; the six failed IDs exactly equal the isolated merged-main baseline (`DELTA=0`). No Coze/Tavily call, GitHub push/PR/remote merge, Docker/MySQL deployment or production change was performed during this integration.
