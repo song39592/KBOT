@@ -140,6 +140,45 @@ def test_multiple_answer_uncertainty_requests_web_and_stays_blocked_without_it()
     assert result.response["assessment"] == "insufficient_evidence"
 
 
+@pytest.mark.parametrize("resolve_uncertainty,expected_status", [
+    (True, "passed"),
+    (False, "pending_review"),
+])
+def test_multiple_answer_web_recheck_requires_a_complete_exact_set(
+    resolve_uncertainty, expected_status,
+):
+    quiz, package = multiple_sample()
+    initial_request = build_verification_request(quiz, package, "multiple-web")
+    initial = multiple_answer(initial_request)
+    initial["option_assessments"][1].update(verdict="undetermined", evidence_ids=[])
+    web = [{
+        "id": "W1", "origin": "web", "url": "https://example.edu/folds",
+        "source_file": "Folds", "page": None, "text": "The option claims are resolved.",
+    }]
+    web_request = build_verification_request(quiz, package, "multiple-web", web)
+    final = multiple_answer(web_request)
+    if not resolve_uncertainty:
+        final["option_assessments"][1].update(verdict="undetermined", evidence_ids=[])
+        final.update(
+            assessment="insufficient_evidence", answer=None,
+            issues=["insufficient_evidence"],
+        )
+    router = router_for({})
+    router.request.side_effect = [
+        SimpleNamespace(content=json.dumps(initial)),
+        SimpleNamespace(content=json.dumps(final)),
+    ]
+    search = Mock(return_value=web)
+    result = verify_question(
+        quiz, package, router, "student", "multiple-web",
+        generator_model="gemini", verifier_model="gpt", web_search=search,
+    )
+    assert result.status == expected_status
+    assert result.needs_web_evidence is (not resolve_uncertainty)
+    search.assert_called_once_with(quiz)
+    assert router.request.call_count == 2
+
+
 def test_true_false_request_and_response_require_empty_assessments():
     quiz, package = sample()
     quiz.update(type="true_false", options=["True", "False"], correct_index=0)

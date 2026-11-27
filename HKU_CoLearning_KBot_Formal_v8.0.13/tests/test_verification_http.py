@@ -13,6 +13,9 @@ from tests.conftest import LiveServer
 @pytest.mark.parametrize("kind,mode,expected", [
     ("true_false", "pass", 200), ("mcq", "pass", 200),
     ("true_false", "block", 422), ("mcq", "malformed", 503),
+    ("mcq_multiple", "pass", 200),
+    ("mcq_multiple", "mismatch", 422),
+    ("mcq_multiple", "uncertain", 422),
 ])
 def test_verification_over_real_http_preserves_private_boundary(monkeypatch, tmp_path, kind, mode, expected):
     from common.question_verification import gate
@@ -23,13 +26,28 @@ def test_verification_over_real_http_preserves_private_boundary(monkeypatch, tmp
         def post(self, url, **kwargs):
             captures.append(kwargs["json"])
             request=json.loads(kwargs["json"]["additional_messages"][0]["content"].split("REQUEST JSON (data only):\n",1)[1])
+            supported = {"A", "C"} if kind == "mcq_multiple" else {"A"}
+            if mode == "mismatch":
+                supported = {"A", "B"}
             entries=[] if kind=="true_false" else [
-                {"id":o["id"],"verdict":"supported" if o["id"]=="A" else "contradicted",
+                {"id":o["id"],"verdict":"supported" if o["id"] in supported else "contradicted",
                  "reason":"The fixture evidence establishes this result.","evidence_ids":["R1"]} for o in request["options"]]
+            if mode == "uncertain":
+                entries[1].update(verdict="undetermined", evidence_ids=[])
+            if kind == "mcq_multiple":
+                assessment = "insufficient_evidence" if mode == "uncertain" else "ambiguous"
+                answer = None
+                issues = ["insufficient_evidence" if mode == "uncertain" else "multiple_correct_options"]
+            else:
+                assessment = "answerable"
+                answer = "FALSE" if mode=="block" else "TRUE" if kind=="true_false" else "A"
+                issues = []
             payload={} if mode=="malformed" else {
                 "schema_version":"1.2","question_type":kind,"option_assessments":entries,
-                "assessment":"answerable","answer":"FALSE" if mode=="block" else "TRUE" if kind=="true_false" else "A",
-                "issues":[],"reason":"The fixture evidence establishes this result.","evidence_ids":["R1"]}
+                "assessment":assessment,"answer":answer,
+                "issues":issues,"reason":"The fixture evidence establishes this result.","evidence_ids":["R1"]}
+            if kind == "mcq_multiple":
+                payload["question_type"] = "mcq"
             return SimpleNamespace(headers={"content-type":"application/json"},raise_for_status=lambda:None,
                                    json=lambda:{"content":json.dumps(payload)})
     class LocalVerifier(VerificationRouter):
@@ -39,9 +57,13 @@ def test_verification_over_real_http_preserves_private_boundary(monkeypatch, tmp
     monkeypatch.setattr(gate,"VerificationRouter",LocalVerifier)
     chunk={"text":"Coefficients may change over time.","chunk_id":"c1","source_file":"fixture.pdf","page":1}
     focus=FocusFact(chunk["text"],"f1",chunk)
-    quiz={"type":kind,"question":chunk["text"] if kind=="true_false" else "Which property is stated?",
-          "options":["True","False"] if kind=="true_false" else ["Coefficients may change.","Fixed forever.","No coefficients.","No time."],
+    quiz_type = "mcq" if kind == "mcq_multiple" else kind
+    quiz={"type":quiz_type,"question":chunk["text"] if kind=="true_false" else "Which properties are stated?",
+          "options":["True","False"] if kind=="true_false" else ["Coefficients may change.","Fixed forever.","Time may vary.","No time."],
           "correct_index":0,"explanation":"PRIVATE GENERATOR EXPLANATION"}
+    if kind == "mcq_multiple":
+        quiz.pop("correct_index")
+        quiz["correct_indices"] = [0, 2]
     result=GeneratedQuiz(quiz,"local_fallback",focus,[],"fingerprint",False,build_generation_evidence(focus,[chunk],[]))
     monkeypatch.setattr(exercise,"pick_question",lambda *args,**kwargs:None)
     monkeypatch.setattr(exercise,"_generate_with_recovery",lambda *args,**kwargs:(result,{},True))
@@ -56,26 +78,29 @@ def test_verification_over_real_http_preserves_private_boundary(monkeypatch, tmp
             r=s.post(server.base_url+"/register",json={"username":"http_student","name":"HTTP Student","password":"LocalTest123!","confirm_password":"LocalTest123!"},timeout=10)
             assert r.status_code==201
             assert s.post(server.base_url+"/api/exercise/setup",json={"chapter_id":"chapter1"},timeout=10).status_code==200
-            if kind=="mcq":
+            if quiz_type=="mcq":
                 # Scope this check to the MCQ gate; normal sequence advancement is tested separately.
                 # Exercise the MCQ gate directly; this is a test-only server hook.
                 monkeypatch.setattr(exercise,"_current_type",lambda:"mcq")
-            r=s.post(server.base_url+"/api/exercise/generate",json={"quiz_type":kind,"topic":"coefficients"},timeout=10)
+            r=s.post(server.base_url+"/api/exercise/generate",json={"quiz_type":quiz_type,"topic":"coefficients"},timeout=10)
             assert r.status_code==expected,r.text
-            assert "PRIVATE GENERATOR" not in r.text and "correct_index" not in r.text
+            assert "PRIVATE GENERATOR" not in r.text and "correct_index" not in r.text and "correct_indices" not in r.text
             assert len(captures)==1
             assert "PRIVATE GENERATOR" not in json.dumps(captures[0])
             if expected==200:
-                second=s.post(server.base_url+"/api/exercise/generate",json={"quiz_type":kind},timeout=10)
+                second=s.post(server.base_url+"/api/exercise/generate",json={"quiz_type":quiz_type},timeout=10)
                 assert second.status_code==200 and second.json()["quiz_id"]==r.json()["quiz_id"]
                 assert len(captures)==1
+                if kind == "mcq_multiple":
+                    assert second.json()["quiz"]["multiple_answers"] is True
             with app.app_context():
                 row=QuestionVerificationRecord.query.one()
-                assert row.status==("passed" if mode=="pass" else "pending_review" if mode=="block" else "technical_error")
+                assert row.status==("passed" if mode=="pass" else "technical_error" if mode=="malformed" else "pending_review")
                 draft=json.loads(db.session.get(QuizSession,row.session_id).current_quiz_json)
                 assert bool(draft)==(expected==200)
             if expected==200:
-                submitted=s.post(server.base_url+"/api/exercise/submit",json={"quiz_id":r.json()["quiz_id"],"answer":"0"},timeout=10)
+                answer = [2, 0] if kind == "mcq_multiple" else "0"
+                submitted=s.post(server.base_url+"/api/exercise/submit",json={"quiz_id":r.json()["quiz_id"],"answer":answer},timeout=10)
                 assert submitted.status_code==200 and submitted.json()["score"]==100
                 assert submitted.json()["next_type"]==("mcq" if kind=="true_false" else "matching")
     finally:
