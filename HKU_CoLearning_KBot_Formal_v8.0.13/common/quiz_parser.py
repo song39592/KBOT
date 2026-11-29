@@ -17,6 +17,27 @@ def clean_text(value: object) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
+# These square bullets and undecodable glyphs in extracted slides must
+# never become part of a student question. Leave mathematical letters intact.
+_SLIDE_ARTIFACT = re.compile(
+    r"[■▪◼⬛\ufffd\ue000-\uf8ff]"
+    r"|(?:^|[.!?]\s+)Column\s+\d+\s*:"
+    r"|^Which statement correctly describes\s+(?:Hence,?\s+)?one\s*\?$",
+    re.I,
+)
+
+
+def has_slide_artifact(value: object) -> bool:
+    return bool(_SLIDE_ARTIFACT.search(clean_text(value)))
+
+
+def quiz_has_slide_artifact(quiz: dict[str, Any]) -> bool:
+    fields = [quiz.get("question"), quiz.get("explanation")]
+    for key in ("options", "left", "right"):
+        fields.extend(quiz.get(key) or [])
+    return any(has_slide_artifact(value) for value in fields)
+
+
 def canonical_type(value: object) -> str:
     raw = clean_text(value).casefold().replace("-", "_").replace(" ", "_")
     aliases = {

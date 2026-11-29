@@ -24,6 +24,7 @@ from openpyxl import load_workbook
 from common.question_bank_extended import QUESTION_HEADERS, parse_extended
 from sqlalchemy import or_
 
+from common.quiz_parser import quiz_has_slide_artifact
 from common.models import BankQuestion, TeacherQuestionBankItem, db
 from common.mcq_answers import answer_letters, correct_indices
 
@@ -270,7 +271,7 @@ def _course_keys(chapter_id: str, chapter_label: str = "") -> list[str]:
 
 def _hit_from_bank_question(row: BankQuestion, quiz_type: str) -> dict[str, Any] | None:
     quiz = quiz_from_bank_question(row)
-    if quiz is None or quiz.get("type") != quiz_type:
+    if quiz is None or quiz.get("type") != quiz_type or quiz_has_slide_artifact(quiz):
         return None
     fingerprint = f"tbank-{row.question_id}"[:80]
     return {
@@ -294,7 +295,7 @@ def _hit_from_bank_question(row: BankQuestion, quiz_type: str) -> dict[str, Any]
 
 def _hit_from_legacy_item(item: TeacherQuestionBankItem, quiz_type: str) -> dict[str, Any] | None:
     quiz = quiz_payload_from_item(item)
-    if quiz is None or quiz.get("type") != quiz_type:
+    if quiz is None or quiz.get("type") != quiz_type or quiz_has_slide_artifact(quiz):
         return None
     return {
         "quiz": quiz,

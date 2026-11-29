@@ -17,7 +17,7 @@ from common.knowledge_client import KnowledgeServiceError
 from common.models import QuizSession, StudentQARecord, db
 from common.question_bank import pick_question
 from common.quiz_engine import QUIZ_TYPES, QuizUnavailableError, generate_quiz
-from common.quiz_parser import QuizValidationError
+from common.quiz_parser import QuizValidationError, quiz_has_slide_artifact
 from common.quiz_flow import current_type as normalize_flow_type, request_matches_current, skip_transition, transition
 from student_app.services import agent_router, knowledge_client
 
@@ -82,6 +82,8 @@ def _history(record: QuizSession) -> dict[str, list]:
 def _has_saved_quiz(record: QuizSession, quiz_type: str | None = None) -> bool:
     draft = _loads(record.current_quiz_json, {})
     if not isinstance(draft, dict) or not draft.get("quiz_id") or not isinstance(draft.get("quiz"), dict):
+        return False
+    if quiz_has_slide_artifact(draft["quiz"]):
         return False
     return not quiz_type or str(draft.get("quiz_type") or "") == quiz_type
 
