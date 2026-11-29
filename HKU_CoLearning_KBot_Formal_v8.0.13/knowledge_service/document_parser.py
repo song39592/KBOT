@@ -188,6 +188,8 @@ def _line_starts_new_block(
     if not current_lines:
         return False
     kind = _block_kind(text)
+    if text.startswith(("■", "▪", "◼", "⬛")):
+        return True
     previous = current_lines[-1].strip()
 
     if current_kind == "heading":
@@ -228,9 +230,11 @@ def _text_blocks(text: str) -> list[ParsedBlock]:
     current_kind = ""
     start_indent = 0
     for indent, line in lines:
+        square_bullet = line.startswith(("■", "▪", "◼", "⬛"))
+        normalized = "• " + line[1:].lstrip() if square_bullet else line
         if not current:
-            current = [line]
-            current_kind = _block_kind(line)
+            current = [normalized]
+            current_kind = _block_kind(normalized)
             start_indent = indent
             continue
         if _line_starts_new_block(
@@ -242,8 +246,8 @@ def _text_blocks(text: str) -> list[ParsedBlock]:
         ):
             block_text = clean_text("\n".join(current))
             blocks.append(ParsedBlock(block_text, _block_kind(block_text)))
-            current = [line]
-            current_kind = _block_kind(line)
+            current = [normalized]
+            current_kind = _block_kind(normalized)
             start_indent = indent
         else:
             current.append(line)
@@ -270,8 +274,11 @@ def _table_row_blocks(table: Any) -> list[ParsedBlock]:
         for index, cell in enumerate(cells[1:], start=1):
             if not cell:
                 continue
-            column = header[index] if index < len(header) and header[index] else f"Column {index + 1}"
-            parts.append(f"{column}: {cell}.")
+            column = header[index] if index < len(header) else ""
+            if column:
+                parts.append(f"{column}: {cell}.")
+            elif cells[0]:
+                parts.append(f"{cells[0]}: {cell}.")
         if parts:
             blocks.append(ParsedBlock(clean_text(f"{label}. {' '.join(parts)}"), "table_row"))
     return blocks
