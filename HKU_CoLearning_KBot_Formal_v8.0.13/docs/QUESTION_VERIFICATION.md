@@ -1,6 +1,6 @@
 # Generated TF/MCQ verification integration
 
-Implementation/configuration: common/question_verification/README.md. Results and limits: VERIFICATION_TEST_RESULTS.md.
+Implementation/configuration: [common/question_verification/README.md](../common/question_verification/README.md). Results and limits: [QUESTION_VERIFICATION_TEST_RESULTS.md](QUESTION_VERIFICATION_TEST_RESULTS.md).
 
 This feature is disabled by default. Configure QUESTION_VERIFICATION_ENABLED=true, actual distinct model declarations, a distinct published COZE_VERIFICATION_BOT_ID, and existing Coze enabled credentials in ignored local configuration. Blank verifier-specific token reuses shared COZE_TOKEN. Do not paste credentials into chat or commit them.
 The package owns protocol, prompt/schema, evidence, record model, settings, transport and gate. It reuses the team's shared transport through an independent non-streaming client and does not change shared AgentKind or student services/Notes.

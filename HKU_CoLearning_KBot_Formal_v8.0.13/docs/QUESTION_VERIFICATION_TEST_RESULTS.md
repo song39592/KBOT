@@ -21,7 +21,7 @@ Earlier automatic approval rejection was resolved by explicit user material/dest
 Actual underlying model identity, provider reliability/semantic quality, real vector inference, and production Docker/MySQL remain unvalidated. Team lead schedules deployment after all functions merge.
 
 ## Merge/handoff
-Local branch codex/question-verification from d040755 in D:/HKUSystem/KBOT-ai-verification-2026-11-25. Original D:/HKUSystem/KBOT, audit baseline and yesterday's verification copy retained. No push/PR/merge or production change.
+Local branch `feature/question-verification` includes the latest local merge of `origin/main`. No push, pull request, remote merge or production change has been performed.
 Local commits separate parser fix, independent package, and exercise integration/tests/docs. Before an authorized PR, refresh main, review shared hook diffs, rerun relevant baseline comparisons, exclude env/runtime/venv. Feature uses additive registration via student create_app, including existing migrate startup. Keep Notes four tables and notes_router. Never replace team modules with old copies.
 This checkout skipped LFS model weights and is not a fully packaged teacher deployment. The only currently live13000 audit site is still the unchanged baseline; do not mistake it for this new branch.
 
