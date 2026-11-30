@@ -222,6 +222,34 @@ def search_web_evidence(quiz, api_key, *, session=None, timeout=12):
 
 def verify_question(quiz, package, router, user_id, request_id, *, generator_model, verifier_model, web_search=None):
     result = VerificationResult("technical_error")
+    options = quiz.get("options")
+    if not isinstance(options, list):
+        result.error_code = "invalid_generated_question"
+        return result
+    text_fields = [quiz.get("question"), quiz.get("explanation"), *options]
+    if any(
+        isinstance(value, str)
+        and (
+            "■" in value
+            or "�" in value
+            or any(0xE000 <= ord(char) <= 0xF8FF for char in value)
+            or re.search(r"\bcolumn\s+\d+\s*:", value, re.IGNORECASE)
+            or re.match(r"^\s*(?:can|could|may|might|must|should|would)\s+be\b", value, re.IGNORECASE)
+            or re.search(r"\b(?:diagram|figure)\s+is\s+not\s+(?:examined|assessed)\b", value, re.IGNORECASE)
+            or re.search(r"\bbecause\s+\d+(?:\.\d+)*\.?$", value, re.IGNORECASE)
+            or re.search(r"\b(?:because|where|which|that|and|or|to|of|with|by|as)[.!]?\s*$", value, re.IGNORECASE)
+            or re.search(r"\bnot\s+unable\b", value, re.IGNORECASE)
+            or re.search(r"\bl\s+(?:i\s*t?|it)\s+m\s*[→-]", value, re.IGNORECASE)
+            or (
+                "∑" in value
+                and len(re.findall(r"(?<![A-Za-z])[A-Za-z](?![A-Za-z])", value)) >= 6
+            )
+        )
+        for value in text_fields
+    ):
+        result.status = "pending_review"
+        result.error_code = "generated_text_extraction_artifact"
+        return result
     try:
         if (not isinstance(generator_model, str) or not isinstance(verifier_model, str)
                 or not generator_model.strip() or not verifier_model.strip()

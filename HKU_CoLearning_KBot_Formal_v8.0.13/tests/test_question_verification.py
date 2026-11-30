@@ -125,6 +125,236 @@ def test_multiple_answer_exact_supported_set_passes_and_mismatch_blocks():
     assert mismatch.response["answer"] == ["A", "B"]
 
 
+@pytest.mark.parametrize("correct_indices,supported", [
+    ([0, 2], ("A", "C")),
+    ([0, 2, 4], ("A", "C", "E")),
+])
+def test_multiple_answer_verification_accepts_different_exact_key_counts(
+    correct_indices, supported
+):
+    quiz, package = multiple_sample()
+    quiz["correct_indices"] = correct_indices
+    request = build_verification_request(quiz, package, f"count-{len(correct_indices)}")
+
+    result = verify_question(
+        quiz,
+        package,
+        router_for(multiple_answer(request, supported=supported)),
+        "student",
+        f"count-{len(correct_indices)}",
+        generator_model="gemini",
+        verifier_model="gpt",
+    )
+
+    assert result.status == "passed"
+    assert result.response["answer"] == list(supported)
+
+
+def test_three_answer_key_blocks_when_verifier_supports_only_two():
+    quiz, package = multiple_sample()
+    quiz["correct_indices"] = [0, 2, 4]
+    request = build_verification_request(quiz, package, "three-key-mismatch")
+
+    result = verify_question(
+        quiz,
+        package,
+        router_for(multiple_answer(request, supported=("A", "C"))),
+        "student",
+        "three-key-mismatch",
+        generator_model="gemini",
+        verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.response["answer"] == ["A", "C"]
+
+
+def test_extraction_artifact_is_blocked_before_verifier_call():
+    quiz, package = sample()
+    quiz.update(
+        question="Which statement correctly describes ■ Hence, one?",
+        options=[
+            "■ Hence, one can not compute FIR filtering by FFT.",
+            "■ Hence, one can compute FIR filtering by FFT.",
+        ],
+        correct_index=1,
+    )
+    router = router_for(answer(build_verification_request(quiz, package, "artifact"), "B"))
+
+    result = verify_question(
+        quiz, package, router, "student", "artifact",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.error_code == "generated_text_extraction_artifact"
+    router.request.assert_not_called()
+
+
+def test_complete_question_ending_in_used_as_reaches_verifier():
+    quiz, package = sample()
+    quiz.update(
+        question=(
+            "In the context of using EMG to assess muscle fatigue, what can the rate "
+            "of change in the spectrum's centroid value (MNF) be used as?"
+        ),
+        options=[
+            "an index of fatigue",
+            "a measure of maximum muscle strength",
+            "an indicator of nerve conduction velocity",
+            "a direct measurement of lactic acid levels",
+        ],
+        correct_indices=[0],
+        explanation="The rate of change can be taken as an index of fatigue.",
+    )
+    quiz.pop("correct_index")
+    request = build_verification_request(quiz, package, "complete-used-as-question")
+    router = router_for(answer(request, "A"))
+
+    result = verify_question(
+        quiz, package, router, "student", "complete-used-as-question",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "passed"
+    assert result.error_code == ""
+    router.request.assert_called_once()
+
+
+def test_table_column_label_is_blocked_before_verifier_call():
+    quiz, package = sample()
+    quiz.update(question="Column 4: Can be implemented as filter banks.")
+    router = router_for(answer(build_verification_request(quiz, package, "column-label")))
+
+    result = verify_question(
+        quiz, package, router, "student", "column-label",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.error_code == "generated_text_extraction_artifact"
+    router.request.assert_not_called()
+
+
+def test_embedded_table_column_label_is_blocked_before_verifier_call():
+    quiz, package = sample()
+    quiz.update(question="DWT. Column 3: Can be implemented as filter banks.")
+    router = router_for(answer(build_verification_request(quiz, package, "embedded-column")))
+
+    result = verify_question(
+        quiz, package, router, "student", "embedded-column",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.error_code == "generated_text_extraction_artifact"
+    router.request.assert_not_called()
+
+
+def test_explanation_artifact_is_blocked_before_verifier_call():
+    quiz, package = sample()
+    quiz["explanation"] = "The answer follows from ■ a damaged extracted bullet."
+    router = router_for(answer(build_verification_request(quiz, package, "bad-explanation")))
+
+    result = verify_question(
+        quiz, package, router, "student", "bad-explanation",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.error_code == "generated_text_extraction_artifact"
+    router.request.assert_not_called()
+
+
+def test_non_list_options_fail_closed_without_raising():
+    quiz, package = sample()
+    quiz["options"] = 7
+    router = router_for({})
+
+    result = verify_question(
+        quiz, package, router, "student", "bad-options",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "technical_error"
+    assert result.error_code == "invalid_generated_question"
+    router.request.assert_not_called()
+
+
+def test_subjectless_modal_statement_is_blocked_before_verifier_call():
+    quiz, package = sample()
+    quiz.update(question="Can be implemented easily as filter banks.")
+    router = router_for(answer(build_verification_request(quiz, package, "modal-fragment")))
+
+    result = verify_question(
+        quiz, package, router, "student", "modal-fragment",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.error_code == "generated_text_extraction_artifact"
+    router.request.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    "The CWT value \uf0e6 \uf0f7 is continuous-time filtering.",
+    "The diagram is not examined.",
+])
+def test_unreadable_formula_glyphs_and_exam_notes_are_blocked_before_verifier_call(question):
+    quiz, package = sample()
+    quiz.update(question=question)
+    router = router_for(answer(build_verification_request(quiz, package, "bad-source-text")))
+
+    result = verify_question(
+        quiz, package, router, "student", "bad-source-text",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.error_code == "generated_text_extraction_artifact"
+    router.request.assert_not_called()
+
+
+def test_numbered_reason_lead_is_blocked_before_verifier_call():
+    quiz, package = sample()
+    quiz.update(
+        question=(
+            "For biomedical signals that often have components that range from spikes "
+            "to slow waves, CWTs can be put to good use because 2."
+        )
+    )
+    router = router_for(answer(build_verification_request(quiz, package, "numbered-reason")))
+
+    result = verify_question(
+        quiz, package, router, "student", "numbered-reason",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.error_code == "generated_text_extraction_artifact"
+    router.request.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    "For biomedical signals, CWTs can be put to good use because.",
+    "The periodogram is given as P ( f ) = T N S N∑n − 1 = 0 w [ n ] x [ n ] e − j ( 2 n ffS ) , π (3.3).",
+    "Spectral estimation is not unable to identify time-variant components.",
+])
+def test_incomplete_formula_or_double_negative_text_is_blocked_before_verifier_call(question):
+    quiz, package = sample()
+    quiz.update(question=question)
+    router = router_for(answer(build_verification_request(quiz, package, "quality-artifact")))
+
+    result = verify_question(
+        quiz, package, router, "student", "quality-artifact",
+        generator_model="gemini", verifier_model="gpt",
+    )
+
+    assert result.status == "pending_review"
+    assert result.error_code == "generated_text_extraction_artifact"
+    router.request.assert_not_called()
+
+
 def test_multiple_answer_uncertainty_requests_web_and_stays_blocked_without_it():
     quiz, package = multiple_sample()
     request = build_verification_request(quiz, package, "multiple-uncertain")

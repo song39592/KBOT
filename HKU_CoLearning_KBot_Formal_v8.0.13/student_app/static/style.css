@@ -557,6 +557,12 @@ body[data-quiz-type="mcq"] .choice-grid {
   --option-bg: #f0f5f6;
 }
 
+/* Keep MCQ choices neutral before submission so colour cannot imply correctness. */
+body[data-quiz-type="mcq"] .choice-btn {
+  --option-accent: var(--hku-teal);
+  --option-bg: #fff;
+}
+
 /* True / False specific colours */
 body[data-quiz-type="true_false"] .choice-btn:nth-child(1) {
   --option-accent: #16845b;
