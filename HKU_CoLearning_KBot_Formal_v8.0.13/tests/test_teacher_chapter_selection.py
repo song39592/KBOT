@@ -62,7 +62,7 @@ def test_dropdown_import_stores_selected_chapter_id(workflow):
     assert 'Preview · Chapter 3: Enabling Technologies' in preview.text
     token = re.search('name="preview_token" value="([^"]+)"', preview.text).group(1)
     confirmed = upload('confirm', token=token)
-    assert confirmed.status_code == 200
+    assert confirmed.status_code == 200, confirmed.get_data(as_text=True)
     with app.app_context():
         assert {q.course for q in BankQuestion.query.all()} == {chapter}
     listed = teacher.get(confirmed.json['redirect'])

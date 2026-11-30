@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from knowledge_service.retrieval import fingerprint, jaccard, lexical_score, tokens
 
 from .config import coze_quiz_types
 from .coze_transport import AgentKind, CozeAgentRouter, CozeTransportError
-from .quiz_parser import QuizValidationError, clean_text, normalize_quiz
+from .quiz_parser import QuizValidationError, clean_text, normalize_quiz, option_identity
 from .mcq_answers import correct_indices
+
+
+logger = logging.getLogger(__name__)
 
 
 QUIZ_TYPES = ("true_false", "mcq", "matching", "fill_blank", "short_answer")
@@ -37,6 +41,7 @@ class GeneratedQuiz:
     citations: list[dict[str, Any]]
     question_fingerprint: str
     coverage_exhausted: bool
+    evidence_package: dict[str, Any] = field(default_factory=dict)
 
 
 _GENERIC_TERMS = {
@@ -67,7 +72,16 @@ _FILL_NON_TECHNICAL = {
 }
 _BAD_FRAGMENT_PATTERNS = (
     r"^class discussions?\b",
+    r"\bcolumn\s+\d+\s*:",
+    r"^(?:can|could|may|might|must|should|would)\s+be\b",
+    r"\b(?:diagram|figure)\s+is\s+not\s+(?:examined|assessed)\b",
+    r"\bbecause\s+\d+(?:\.\d+)*\.?$",
+    r"\b(?:because|where|which|that|and|or|to|of|with|by|as)[.!?]?\s*$",
     r"^(?:what|how|why|when|where)\b",
+    r"^(?:hence|therefore|thus|consequently)\b",
+    r"^this\s+(?:can|is|are|was|were|has|have)\b",
+    r"^for\s+[^,]{1,50},\s+that\s+means\b",
+    r"^(?:calculate|apply|fit|subtract|terminate|extract|remove|reconstruct|divide|compute)\b",
     r"\b(?:introduction|overview|summary)\s*:?$",
     r"\be\.g\.?$",
 )
@@ -107,6 +121,8 @@ def _usable_fact(value: object) -> bool:
     words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", text)
     lowered = text.casefold()
     if _is_meta_assessment(text):
+        return False
+    if any(0xE000 <= ord(char) <= 0xF8FF for char in text):
         return False
     if not (4 <= len(words) <= 40 and 18 <= len(text) <= 260):
         return False
@@ -311,6 +327,10 @@ def _readable_lecture_text(value: object) -> bool:
         return False
     # A word boundary erased between the relative word and a math verb.
     if re.search(r"\b(?:that|which|and|because)(?:maximi[sz]\w*|minimi[sz]\w*|gives?|describes?|combines?)\b", text, re.IGNORECASE):
+        return False
+    if re.search(r"\bl\s+(?:i\s*t?|it)\s+m\s*[→-]", text, re.IGNORECASE):
+        return False
+    if "∑" in text and len(re.findall(r"(?<![A-Za-z])[A-Za-z](?![A-Za-z])", text)) >= 6:
         return False
     # Equation text with repeated orphaned indices almost never makes a
     # valid self-contained sentence, even when the brackets are balanced.
@@ -880,6 +900,44 @@ def _mcq_option_quality(option: object) -> bool:
     return 1 <= len(words) <= 55
 
 
+def _mcq_answer_instruction(question: object) -> int | str | None:
+    text = clean_text(question)
+    boundary = r"(?:^|[.!?]\s+)"
+    verb = r"(?:please\s+)?(?:select|choose|pick|mark)"
+    if re.search(boundary + verb + r"\s+all\b", text, re.I):
+        return "all"
+    match = re.search(
+        boundary + verb + r"\s+(?:the\s+)?(?P<count>\d+|one|two|three|four|five)\b",
+        text,
+        re.I,
+    )
+    if not match:
+        return None
+    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+    value = match.group("count").casefold()
+    return words.get(value, int(value) if value.isdigit() else None)
+
+
+def _explanation_supports_option(explanation: object, option: object) -> bool:
+    body = clean_text(explanation).casefold()
+    phrase = option_identity(option)
+    if not body or not phrase:
+        return False
+    pattern = re.compile(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", re.I)
+    for match in pattern.finditer(body):
+        clause_start = max(body.rfind(mark, 0, match.start()) for mark in ".!?;\n") + 1
+        clause_ends = [body.find(mark, match.end()) for mark in ".!?;\n"]
+        clause_end = min((position for position in clause_ends if position >= 0), default=len(body))
+        clause = body[clause_start:match.start()] + body[match.end():clause_end]
+        if not re.search(
+            r"\b(?:not|incorrect|wrong|false|unsupported|unlike|cannot|can't|isn't|aren't|doesn't|does\s+not)\b",
+            clause,
+            re.I,
+        ):
+            return True
+    return False
+
+
 def validate_grounding(
     quiz: dict[str, Any],
     chunks: list[dict[str, Any]],
@@ -920,16 +978,45 @@ def validate_grounding(
         question = clean_text(quiz.get("question"))
         if "which course-note term correctly completes this statement" in question.casefold():
             raise QuizValidationError("MCQ uses a mechanical blank-completion stem.")
+        if re.fullmatch(
+            r"which statement correctly describes (?:the )?rate of change\?",
+            question,
+            re.IGNORECASE,
+        ):
+            raise QuizValidationError(
+                "A self-contained MCQ question must name what the rate of change belongs to."
+            )
         if not (question.endswith("?") or re.search(r"\?\s*(?:select|choose) all (?:correct )?(?:answers|options|statements)\.?$", question, re.I)) or not all(_mcq_option_quality(option) for option in quiz["options"]):
             raise QuizValidationError("MCQ question or options are not pedagogically usable.")
+        if len({option_identity(option) for option in quiz["options"]}) != len(quiz["options"]):
+            raise QuizValidationError("MCQ must contain distinct options.")
         try:
             expected = correct_indices(quiz)
         except ValueError as exc:
             raise QuizValidationError(str(exc)) from exc
+        instruction = _mcq_answer_instruction(question)
+        if len(expected) > 1 and instruction is None:
+            raise QuizValidationError(
+                "A multi-answer MCQ needs a learner-facing answer instruction such as Select all correct answers."
+            )
+        if instruction not in {None, "all", len(expected)}:
+            raise QuizValidationError("The MCQ answer instruction does not match the private answer key.")
+        if len(expected) == 1 and instruction == "all":
+            raise QuizValidationError("A single-answer MCQ answer instruction must request exactly one choice.")
         correct_options = [quiz["options"][index] for index in expected]
         if not all(_phrase_in_notes(option, context) for option in correct_options):
             raise QuizValidationError("An MCQ correct option is not grounded in the supplied notes.")
         explanation = clean_text(quiz.get("explanation"))
+        if not explanation:
+            raise QuizValidationError("An MCQ needs a grounded explanation.")
+        if (
+            len(correct_options) == 1
+            and "rate of change" in question.casefold()
+            and option_identity(explanation) == option_identity(correct_options[0])
+        ):
+            raise QuizValidationError("The MCQ explanation must add context rather than repeat the answer.")
+        if not all(_explanation_supports_option(explanation, option) for option in correct_options):
+            raise QuizValidationError("The MCQ explanation must cover every correct option.")
         if focus and not any(
             clean_text(option).casefold() in clean_text(focus.text).casefold()
             or clean_text(focus.text).casefold() in clean_text(option).casefold()
@@ -1220,14 +1307,19 @@ def _display_label(value: object) -> str:
 
 
 def _shuffle_options(options: list[str], answer: str, seed: str, minimum: int = 4) -> tuple[list[str], int]:
+    answer = clean_text(answer).strip("“”\"' ")
+    answer_identity = option_identity(answer)
     distinct: list[str] = []
+    seen: set[str] = set()
     for item in options:
         item = clean_text(item).strip("“”\"' ")
-        if item and item.casefold() not in {value.casefold() for value in distinct}:
+        identity = option_identity(item)
+        if item and identity not in seen:
             distinct.append(item)
-    if answer.casefold() not in {item.casefold() for item in distinct}:
+            seen.add(identity)
+    if answer_identity not in seen:
         distinct.insert(0, answer)
-    selected = [answer] + [item for item in distinct if item.casefold() != answer.casefold()][:3]
+    selected = [answer] + [item for item in distinct if option_identity(item) != answer_identity][:3]
     if len(selected) < minimum:
         raise QuizUnavailableError("The system could not construct four coherent MCQ options.")
     shift = int(hashlib.sha256(seed.encode("utf-8", errors="replace")).hexdigest()[:2], 16) % len(selected)
@@ -1402,9 +1494,36 @@ def _fact_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) -> dic
         raise QuizUnavailableError("The selected notes do not contain a clear MCQ subject and fact.")
     subject = re.sub(r"^\d+\s+", "", subject_match.group(1)).strip()
     subject = _matching_term(subject) or subject
+    subject_is_specific = bool(subject and _meaningful_term(subject, allow_lowercase=True))
+    explanation = answer
+    if subject.casefold() == "rate of change":
+        facts = list(focus.chunk.get("facts") or [])
+        focus_index = next(
+            (
+                index
+                for index, fact in enumerate(facts)
+                if str(fact.get("fact_key") or "") == focus.fact_key
+                or option_identity(fact.get("text")) == option_identity(focus.text)
+            ),
+            -1,
+        )
+        for fact in reversed(facts[:focus_index] if focus_index > 0 else []):
+            context = _polish_sentence(fact.get("text"))
+            context_match = re.match(
+                r"^(.{2,70}?)\s+(?:is|are|was|were|can|has|have|requires?|provides?|uses?|consists?|progressively\s+moves?)\b",
+                context,
+                re.IGNORECASE,
+            )
+            context_subject = _matching_term(context_match.group(1)) if context_match else ""
+            if context_subject:
+                subject = f"rate of change of the {context_subject}"
+                explanation = f"{context} {answer}"
+                break
     if subject.casefold() in {"there", "it", "this", "these", "they"}:
         subject = clean_text(topic)
-    if not subject or not _meaningful_term(subject, allow_lowercase=True):
+    if re.match(r"^(?:for|by|to|with)\b", subject, re.IGNORECASE):
+        raise QuizUnavailableError("The selected MCQ fact does not name a standalone subject.")
+    if not subject_is_specific:
         raise QuizUnavailableError("The selected MCQ fact does not name a specific concept.")
     distractors = []
     for match in re.finditer(r"(?<![A-Za-z])\d+(?:\.\d+)?", answer):
@@ -1423,7 +1542,7 @@ def _fact_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) -> dic
         distractors.append(candidate)
     options, correct_index = _shuffle_options([answer, *distractors], answer, focus.fact_key, minimum=2)
     return {"type": "mcq", "question": f"Which statement correctly describes {subject}?",
-            "options": options, "correct_index": correct_index, "explanation": answer}
+            "options": options, "correct_index": correct_index, "explanation": explanation}
 
 
 def _polish_sentence(value: object) -> str:
@@ -1457,7 +1576,19 @@ def _false_variant(statement: str, seed: str) -> str | None:
     """
     text = _polish_sentence(statement)
 
-    number_matches = list(re.finditer(r"(?<![A-Za-z])\d+(?:\.\d+)?", text))
+    number_matches = []
+    for match in re.finditer(r"(?<![A-Za-z])\d+(?:\.\d+)?", text):
+        prefix = text[: match.start()]
+        suffix = text[match.end() :]
+        structural = (
+            bool(re.search(r"\b(?:steps?|equations?|eqs?|figures?|figs?|sections?|chapters?)\s*$", prefix, re.IGNORECASE))
+            or prefix.endswith(("-", "–"))
+            or suffix.startswith(("-", "–"))
+            or bool(re.match(r"(?:st|nd|rd|th)\b", suffix, re.IGNORECASE))
+            or (prefix.endswith("(") and suffix.startswith(")"))
+        )
+        if not structural:
+            number_matches.append(match)
     if number_matches:
         match = number_matches[int(hashlib.sha256(seed.encode()).hexdigest()[:2], 16) % len(number_matches)]
         original = match.group(0)
@@ -1469,14 +1600,19 @@ def _false_variant(statement: str, seed: str) -> str | None:
         return f"{text[:match.start()]}{replacement}{text[match.end():]}"
 
     removed = re.sub(
-        r"\b(is|are|was|were|can|could|will|would|should|has|have|had|does|do|did)\s+not\b",
-        r"\1",
+        r"\b(is|are|was|were|can|could|will|would|should|has|have|had|does|do|did)"
+        r"\s+((?:(?:often|generally|usually|normally|typically|necessarily)\s+)?)not\b",
+        r"\1 \2",
         text,
         count=1,
         flags=re.IGNORECASE,
     )
     if removed != text:
-        return removed
+        return clean_text(removed)
+
+    unable = re.sub(r"\bunable\b", "able", text, count=1, flags=re.IGNORECASE)
+    if unable != text:
+        return unable
 
     inserted = re.sub(
         r"\b(is|are|was|were|can|could|will|would|should|has|have|had)\b",
@@ -1546,6 +1682,7 @@ def _bounded_false_contradiction(question: object, explanation: object) -> bool:
         frozenset(("minimum", "maximum")),
         frozenset(("minimize", "maximize")), frozenset(("minimizes", "maximizes")),
         frozenset(("minimise", "maximise")),
+        frozenset(("able", "unable")),
     }
     return frozenset((left, right)) in antonym_pairs
 
@@ -2004,6 +2141,11 @@ def local_quiz(
     raise QuizUnavailableError("Unsupported exercise type.")
 
 
+def build_generation_evidence(focus, chunks, terms, *, full_context=False):
+    from .question_verification.evidence import build_generation_evidence as snapshot
+    return snapshot(focus, chunks, terms, full_context=full_context, term_filter=_meaningful_term)
+
+
 def generation_prompt(
     quiz_type: str,
     topic: str,
@@ -2012,6 +2154,7 @@ def generation_prompt(
     terms: list[dict[str, Any]],
     history: dict,
     true_false_correct_index: int | None = None,
+    evidence_package: dict[str, Any] | None = None,
 ) -> str:
     tf_index = 0 if true_false_correct_index not in {0, 1} else int(true_false_correct_index)
     schemas = {
@@ -2024,28 +2167,27 @@ def generation_prompt(
     # Keep external prompts small. The focus passage is always first, followed by
     # at most three nearby retrieved chunks. This materially reduces Coze latency
     # without weakening the backend grounding check.
-    prompt_chunks: list[dict[str, Any]] = [focus.chunk]
-    for item in chunks:
-        if clean_text(item.get("chunk_id")) == clean_text(focus.chunk.get("chunk_id")):
-            continue
-        prompt_chunks.append(item)
-        if len(prompt_chunks) >= 4:
-            break
+    package = evidence_package if evidence_package is not None else build_generation_evidence(focus, chunks, terms)
     references = "\n\n".join(
-        f"[Reference {index}] File={item.get('source_file')} | Section={item.get('section')} | Page={item.get('page')} | Chunk={item.get('chunk_id')}\n{clean_text(item.get('text'))[:800]}"
-        for index, item in enumerate(prompt_chunks, 1)
+        f"[Reference {index}] File={item.get('source_file')} | Section={item.get('section')} | Page={item.get('page')} | Chunk={item.get('chunk_id')}\n{item['text']}"
+        for index, item in enumerate(package["references"], 1)
     )
     allowed_terms = "\n".join(
         f"- {item.get('term')} :: {item.get('definition')} :: category={item.get('category')}"
-        for item in terms[:12] if _meaningful_term(item.get("term"))
+        for item in package["term_pairs"]
     )
     type_rules = {
         "mcq": (
             "Write a self-contained question that assesses the focus concept. Use correct_indices with one or more zero-based correct choices; for multiple correct choices, explicitly say Select all correct answers. "
+            "For exactly one correct choice, do not use Select all or Choose all wording. The explanation must explicitly and accurately cover every option named by correct_indices. "
             "Choose a direct definition, function comparison, or brief application scenario as appropriate to the evidence. "
             "Use a scenario only when the references support the inference. "
             "A learner must be able to answer without knowing the chapter title or which slide a sentence appears on. "
             "Do not turn a sentence into a blank and do not use the stem 'Which course-note term correctly completes this statement?'. "
+            "The correct option must be an exact contiguous phrase copied from the FOCUS FACT, without an added prefix or paraphrase. "
+            "Make all options competing claims about the SAME property, objective, or relationship. For each distractor, a supplied fact must explicitly rule it out. "
+            "Do not use a narrower algorithm or implementation that could achieve the correct option, or a fact merely taken from a different section. "
+            "Prefer a single factual claim with clearly incompatible variations; absence from the notes is not proof that a distractor is false. "
             "All four options must be meaningful and parallel in grammatical form. Never use headings, labels, isolated generic words, "
             "questions, or fragments such as 'Class discussions: What' or 'Use'. Every index in correct_indices must answer the question; every other option must be clearly incorrect for that same subject. "
             "If the source contains damaged equation text, use a concise plain-English relationship directly supported by the "
@@ -2155,11 +2297,13 @@ def generate_quiz(
         focus = _short_answer_focus(chunks, history, topic)
     else:
         focus = select_focus(chunks, history, topic)
+    evidence_package = build_generation_evidence(focus, chunks, terms)
     quiz = None
     citations: list[dict[str, Any]] = []
     source = local_source
     use_quiz_agent = bool(allow_agent and quiz_type in coze_quiz_types())
     if use_quiz_agent and router.config(AgentKind.QUIZ).configured:
+        stage = "request"
         try:
             response = router.request(
                 AgentKind.QUIZ,
@@ -2171,19 +2315,33 @@ def generate_quiz(
                     terms,
                     history,
                     true_false_correct_index=true_false_correct_index,
+                    evidence_package=evidence_package,
                 ),
                 user_id,
             )
+            stage = "normalize"
             quiz = normalize_quiz(response.content, quiz_type, focus.fact_key)
+            stage = "prepare"
             if quiz_type == "true_false" and int(quiz.get("correct_index", -1)) != true_false_correct_index:
                 raise QuizValidationError("The True/False Agent ignored the required answer balance target.")
             if quiz_type == "short_answer":
                 quiz, citations = _prepare_short_answer_quiz(quiz, focus, chunks, topic)
             else:
                 citations = [citation(focus.chunk, focus.text)]
+            stage = "grounding"
             validate_grounding(quiz, chunks, terms, focus)
             source = "coze_quiz_agent"
-        except (CozeTransportError, QuizValidationError, ValueError):
+        except (CozeTransportError, QuizValidationError, ValueError) as exc:
+            # Never log exception text, prompts, answers, headers or tracebacks.
+            # Transport causes distinguish timeout/network/HTTP failures safely.
+            cause = exc.__cause__
+            status = getattr(getattr(cause, "response", None), "status_code", None)
+            logger.warning(
+                "Quiz agent fallback type=%s stage=%s error=%s cause=%s http_status=%s",
+                quiz_type, stage, type(exc).__name__,
+                type(cause).__name__ if cause is not None else "none",
+                status if isinstance(status, int) else "none",
+            )
             quiz = None
     if quiz is None:
         try:
@@ -2224,5 +2382,7 @@ def generate_quiz(
                 focus = _alternate_fill_blank_focus(focus, chunks, terms, history, topic)
                 quiz, citations = local_quiz(quiz_type, focus, chunks, terms, topic)
         validate_grounding(quiz, chunks, terms, focus)
+    if source != "coze_quiz_agent":
+        evidence_package = build_generation_evidence(focus, chunks, terms, full_context=True)
     question_key = f"Q-{fingerprint(quiz.get('question'))}"
-    return GeneratedQuiz(quiz, source, focus, citations, question_key, bool(search_result.get("coverage_exhausted")))
+    return GeneratedQuiz(quiz, source, focus, citations, question_key, bool(search_result.get("coverage_exhausted")), evidence_package)

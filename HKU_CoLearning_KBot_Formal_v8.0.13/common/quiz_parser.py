@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 from typing import Any
@@ -15,6 +16,22 @@ class QuizValidationError(ValueError):
 
 def clean_text(value: object) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def option_identity(value: object) -> str:
+    return re.sub(r"[\s.!?;,:]+$", "", clean_text(value).casefold())
+
+
+def _true_false_index(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number not in {0.0, 1.0}:
+        return None
+    return int(number)
 
 
 def canonical_type(value: object) -> str:
@@ -57,7 +74,8 @@ def _list(value: Any) -> list[Any]:
 def _index(value: Any, options: list[str], *, explicitly_zero_based: bool = False) -> int | None:
     if isinstance(value, bool):
         return int(value)
-    raw = clean_text(value)
+    # Numeric zero is a valid first-option index, not an absent value.
+    raw = clean_text(str(value)) if value is not None else ""
     if not raw:
         return None
     if len(raw) == 1 and raw.upper() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
@@ -163,20 +181,32 @@ def normalize_quiz(raw: str | dict[str, Any] | list[Any], expected_type: str, sh
 
     if expected == "true_false":
         options = ["True", "False"]
-        key_present = any(str(key).casefold() in {"correct_index", "answer_index"} for key in payload)
-        if key_present:
-            correct = _index(_first(payload, "correct_index", "answer_index"), options, explicitly_zero_based=True)
-        else:
+        index_keys = {"correct_index", "answer_index"}
+        answer_keys = {"correct_answer", "answer", "correct", "value", "is_true"}
+        payload_keys = {str(key).casefold() for key in payload}
+        if payload_keys & index_keys:
+            correct = _true_false_index(_first(payload, "correct_index", "answer_index"))
+            if correct is None:
+                raise QuizValidationError("True/False output needs a valid True or False index.")
+        elif payload_keys & answer_keys:
             answer = _first(payload, "correct_answer", "answer", "correct", "value", "is_true")
+            normalized_answer = clean_text(answer).casefold()
+            valid_answers = {"true", "yes", "y", "1", "correct", "false", "no", "n", "0", "incorrect"}
+            if isinstance(answer, (int, float)) and not isinstance(answer, bool) and answer not in {0, 1}:
+                raise QuizValidationError("True/False output needs a valid answer key.")
+            if not isinstance(answer, (bool, int, float)) and normalized_answer not in valid_answers:
+                raise QuizValidationError("True/False output needs a valid answer key.")
             parsed_bool = coerce_bool(answer, default=False)
             correct = 0 if parsed_bool else 1
+        else:
+            raise QuizValidationError("True/False output needs an explicit answer key.")
         if not question or correct not in {0, 1}:
             raise QuizValidationError("True/False output is incomplete.")
         return {"type": expected, "question": question, "options": options, "correct_index": correct, "explanation": explanation}
 
     if expected == "mcq":
         options = [clean_text(item) for item in _list(_first(payload, "options", "choices", "answers", "items")) if clean_text(item)]
-        if not 2 <= len(options) <= 5 or len({item.casefold() for item in options}) != len(options):
+        if not 2 <= len(options) <= 5 or len({option_identity(item) for item in options}) != len(options):
             raise QuizValidationError("MCQ must contain two to five distinct options.")
         if "correct_indices" in payload:
             try:

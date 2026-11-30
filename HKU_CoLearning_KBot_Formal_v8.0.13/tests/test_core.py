@@ -601,6 +601,25 @@ class RealPdfKnowledgeTests(unittest.TestCase):
         )
         self.assertIn(generated.quiz["correct_index"], {0, 1})
 
+    def test_invalid_agent_true_false_index_falls_back_to_grounded_local_quiz(self):
+        search = self.repo.search("GPS", 12, self.chapter, {})
+        terms = self.repo.matching_candidates("GPS", self.chapter, 24)
+        invalid_agent = StaticRouter(AgentKind.QUIZ, json.dumps({
+            "type": "true_false",
+            "question": "GPS is a satellite based navigation system.",
+            "correct_index": "1e999",
+            "explanation": "GPS is a satellite based navigation system.",
+        }))
+
+        with patch.dict(os.environ, {"COZE_QUIZ_TYPES": "all"}):
+            generated = generate_quiz(
+                "true_false", "GPS", search, terms, {}, invalid_agent, "student",
+                generation_seed="invalid-tf-index-fallback",
+            )
+
+        self.assertEqual(generated.generation_source, "local_fallback")
+        self.assertIn(generated.quiz["correct_index"], {0, 1})
+
     def test_knowledge_persists_after_repository_instance_closes(self):
         reopened = KnowledgeRepository(Path(self.temp.name) / "knowledge")
         self.assertEqual(len(reopened.documents()), 1)

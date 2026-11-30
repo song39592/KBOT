@@ -35,9 +35,9 @@ MAJOR_HEADING = re.compile(
     r"^\s*(?:chapter|unit|module|lecture)\s+(?!contents?\b)([A-Za-z0-9][\w.-]*)\b\s*[:\-]?\s*(.*)$",
     re.IGNORECASE,
 )
-NUMBERED_HEADING = re.compile(r"^\d+(?:\.\d+){0,3}\s+[A-Z][^.!?]{2,100}$")
-BULLET_PREFIX = re.compile(r"^(?:[\u2022\u25e6\uf06e*\-]|\u2013|\u2014|\d+(?:\.\d+)*[.)])\s*")
-NUMBERED_BULLET = re.compile(r"^[\u2022\u25e6\uf06e*\-]?\s*\d+(?:\.\d+)*[.)]\s+")
+NUMBERED_HEADING = re.compile(r"^\d+(?:\.\d+){0,3}\.?\s+[A-Z][^.!?]{2,100}$")
+BULLET_PREFIX = re.compile(r"^(?:[\u2022\u25e6\u25fc\uf06e*\-]|\u2013|\u2014|\d+(?:\.\d+)*[.)])\s*")
+NUMBERED_BULLET = re.compile(r"^[\u2022\u25e6\u25fc\uf06e*\-]?\s*\d+(?:\.\d+)*[.)]\s+")
 DEFINITION_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9/().,\- ]{0,80}:\s+")
 OPEN_ENDING = re.compile(
     r"\b(?:and|or|to|of|for|with|from|into|through|including|such as|due to)\s*$",
@@ -47,6 +47,7 @@ NOISE_PATTERNS = (
     re.compile(r"^https?://", re.IGNORECASE),
     re.compile(r"^\d+\s*[A-Z][A-Za-z].{80,}"),
     re.compile(r"\b(?:doi\.org|isbn|international symposium on electronic imaging)\b", re.IGNORECASE),
+    re.compile(r"^[A-Z]{2,}\s*\d{4}\b.*\bDr\.?\s+.*(?:,\s*[A-Z]{2,})?$", re.IGNORECASE),
 )
 
 
@@ -83,7 +84,7 @@ def infer_document_label(filename: str) -> str:
 
 
 def _plausible_title(line: str) -> bool:
-    if len(line) < 3 or len(line) > 110 or line.startswith(("\u2022", "-", "\u2013", "\u2014")):
+    if len(line) < 3 or len(line) > 110 or line.startswith(("\u2022", "\u25fc", "-", "\u2013", "\u2014")):
         return False
     if line.lower().startswith(("http://", "https://")) or line.endswith((".", ";")):
         return False
@@ -120,7 +121,7 @@ def page_title(text: str, fallback: str) -> str:
 
 def _normalize_line(value: object) -> str:
     text = re.sub(r"\s+", " ", _strip_inline_noise(value).strip())
-    text = re.sub(r"^([•\u2022\uf06e\u25e6]\s*[A-Za-z][A-Za-z0-9/()]{0,30})-(?=\s)", r"\1 -", text)
+    text = re.sub(r"^([•\u2022\uf06e\u25e6\u25fc]\s*[A-Za-z][A-Za-z0-9/()]{0,30})-(?=\s)", r"\1 -", text)
     return text
 
 
@@ -142,13 +143,39 @@ def _is_noise_line(line: str) -> bool:
 
 def _block_kind(text: str) -> str:
     first = text.splitlines()[0].strip() if text else ""
+    numbered = re.match(r"^(\d+(?:\.\d+)*\.?)\s+(.+)$", first)
+    numbered_body = numbered.group(2) if numbered else ""
+    numbered_core = numbered.group(1).rstrip(".") if numbered else ""
+    numbered_section = bool(
+        numbered
+        and NUMBERED_HEADING.match(first)
+        and (
+            "." in numbered_core
+            or numbered_body.isupper()
+            or (
+                len(numbered_body.split()) <= 5
+                and not re.search(
+                    r"\b(?:is|are|was|were|can|could|has|have|want|apply|remove|"
+                    r"reconstruct|extract|fit|subtract|terminate)\b",
+                    numbered_body,
+                    re.IGNORECASE,
+                )
+            )
+        )
+    )
+    if numbered_section or MAJOR_HEADING.search(first):
+        return "heading"
     if BULLET_PREFIX.match(first):
         return "bullet"
     if DEFINITION_PREFIX.match(first):
         return "definition"
     if re.match(r"^(?:example|figure|table|q:)\b", first, re.IGNORECASE):
         return "heading"
-    if _plausible_title(first) and not first.endswith((".", "?", "!")):
+    if (
+        _plausible_title(first)
+        and not first.endswith((".", "?", "!"))
+        and not re.search(r"\b(?:is|are|was|were|can|could|has|have|had)\b", first, re.IGNORECASE)
+    ):
         words = first.split()
         capitalized_words = sum(word[:1].isupper() for word in words)
         if (
@@ -260,20 +287,36 @@ def _table_row_blocks(table: Any) -> list[ParsedBlock]:
     if not any(header):
         return []
 
+    header_positions = [(index, value) for index, value in enumerate(header) if value]
+
+    def nearby_header(index: int) -> str:
+        return min(header_positions, key=lambda item: abs(item[0] - index))[1]
+
     blocks: list[ParsedBlock] = []
     for row in table[1:]:
         cells = [clean_text(cell).replace("\n", " ") if cell else "" for cell in row]
         if not any(cells):
             continue
-        label = cells[0] or header[0] or "Table entry"
+        if header[0]:
+            label = cells[0] or header[0] or "Table entry"
+            parts = []
+            for index, cell in enumerate(cells[1:], start=1):
+                if not cell:
+                    continue
+                column = header[index] if index < len(header) and header[index] else nearby_header(index)
+                parts.append(f"{column}: {cell}.")
+            if parts:
+                blocks.append(ParsedBlock(clean_text(f"{label}. {' '.join(parts)}"), "table_row"))
+            continue
+
         parts: list[str] = []
-        for index, cell in enumerate(cells[1:], start=1):
+        for index, cell in enumerate(cells):
             if not cell:
                 continue
-            column = header[index] if index < len(header) and header[index] else f"Column {index + 1}"
+            column = header[index] if index < len(header) and header[index] else nearby_header(index)
             parts.append(f"{column}: {cell}.")
         if parts:
-            blocks.append(ParsedBlock(clean_text(f"{label}. {' '.join(parts)}"), "table_row"))
+            blocks.append(ParsedBlock(clean_text(" ".join(parts)), "table_row"))
     return blocks
 
 
@@ -432,7 +475,7 @@ def parse_document(data: bytes, filename: str) -> list[ParsedPage]:
 def _fallback_blocks(text: str) -> list[ParsedBlock]:
     blocks = _text_blocks(text)
     if len(blocks) == 1 and blocks[0].text == clean_text(text):
-        parts = [clean_text(part) for part in re.split(r"(?=\n?[\u2022\uf06e\u2013\-]\s+)", text) if clean_text(part)]
+        parts = [clean_text(part) for part in re.split(r"(?=\n?[\u2022\u25fc\uf06e\u2013\-]\s+)", text) if clean_text(part)]
         if len(parts) > 1:
             return [ParsedBlock(part, _block_kind(part)) for part in parts]
     return blocks or [ParsedBlock(clean_text(text), "paragraph")]
@@ -507,22 +550,80 @@ def split_chunks(pages: list[ParsedPage], chunk_size: int = 900, overlap: int = 
 
 
 def fact_sentences(text: str) -> list[str]:
-    normalized = re.sub(r"\n[\u2022\uf06e]\s*", ". ", text)
+    source_lines = []
+    for raw_line in str(text or "").splitlines():
+        line = clean_text(raw_line)
+        block_kind = _block_kind(line)
+        uppercase_words = re.findall(r"\b[A-Z]{2,}\b", line)
+        if (block_kind == "heading" and NUMBERED_HEADING.match(line)) or (
+            line.isupper()
+            and len(uppercase_words) >= 2
+            and 2 <= len(line.split()) <= 12
+            and not line.endswith((".", "?", "!"))
+        ):
+            continue
+        source_lines.append(raw_line)
+    text = "\n".join(source_lines)
+    normalized = re.sub(
+        r"([.!?]?)\s*[\u2022\u25fc\uf06e]\s*",
+        lambda match: f"{match.group(1) or '.'} ",
+        text,
+    )
     normalized = re.sub(r"\n[\u2013\-]\s*", " ", normalized)
+    normalized = re.sub(
+        r"([.!?]?)\n\s*\d+(?:\.\d+)*[.)]\s*",
+        lambda match: f"{match.group(1) or '.'} ",
+        normalized,
+    )
     normalized = re.sub(r"\n+", " ", normalized)
     facts: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+", normalized):
-        sentence = clean_text(sentence).strip("\u2022\uf06e\u2013- ")
+        sentence = clean_text(sentence).strip("\u2022\u25fc\uf06e\u2013- ")
         words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", sentence)
         lowered = sentence.casefold()
         bibliography = re.search(r"\b(?:theory,? practice and applications|further reading|references?|copyright|isbn)\b", lowered)
-        if 5 <= len(words) <= 65 and 25 <= len(sentence) <= 420 and "http://" not in lowered and "https://" not in lowered and not bibliography:
+        layout_label = re.search(r"\bcolumn\s+\d+\s*:", sentence, re.IGNORECASE)
+        unreadable_glyph = any(0xE000 <= ord(char) <= 0xF8FF for char in sentence)
+        assessment_note = re.search(r"\b(?:diagram|figure)\s+is\s+not\s+(?:examined|assessed)\b", lowered)
+        numbered_reason_lead = re.search(r"\bbecause\s+\d+(?:\.\d+)*\.?$", lowered)
+        incomplete_connector = re.search(
+            r"\b(?:because|where|which|that|and|or|to|of|with|by|as)[.!?]?\s*$",
+            lowered,
+        )
+        document_furniture = re.search(
+            r"\belec\s*6081\b.*\bbiomedical signals and systems\b"
+            r"|\brandom process and spectral estimation\s*:\s*dr\.?\s*$",
+            lowered,
+        )
+        transitional_fragment = re.match(
+            r"^(?:hence|therefore|thus|consequently)\b", lowered
+        )
+        subjectless_fragment = re.match(
+            r"^(?:can|could|may|might|must|should|would|enables?|decomposes?|"
+            r"extracts?|removes?|reconstructs?|divides?|computes?|calculates?|"
+            r"applies?|fits?|subtracts?|terminates?)\b",
+            lowered,
+        )
+        damaged_formula = re.search(
+            r"\b(?:larger\s+n\s+smaller\s+n|l\s+o\s+g\s+n|l\s+(?:i\s*t?|it)\s+m\s*[→-])",
+            lowered,
+        )
+        broken_punctuation = re.search(r"[!?]{2,}|,\s*\.$", sentence)
+        dense_extracted_equation = (
+            "∑" in sentence
+            and len(re.findall(r"(?<![A-Za-z])[A-Za-z](?![A-Za-z])", sentence)) >= 6
+        )
+        balanced_delimiters = all(
+            sentence.count(left) == sentence.count(right)
+            for left, right in (("(", ")"), ("[", "]"), ("{", "}"))
+        )
+        if 5 <= len(words) <= 65 and 25 <= len(sentence) <= 420 and "http://" not in lowered and "https://" not in lowered and not sentence.endswith("?") and not bibliography and not layout_label and not unreadable_glyph and not assessment_note and not numbered_reason_lead and not incomplete_connector and not document_furniture and not transitional_fragment and not subjectless_fragment and not damaged_formula and not dense_extracted_equation and not broken_punctuation and balanced_delimiters:
             facts.append(sentence)
     return list(dict.fromkeys(facts))
 
 
 def _valid_term(value: str) -> bool:
-    term = clean_text(value).strip("\u2022\uf06e\u2013-?,:;. ")
+    term = clean_text(value).strip("\u2022\u25fc\uf06e\u2013-?,:;. ")
     words = term.split()
     blocked = {
         "introduction", "overview", "summary", "example", "applications", "how", "what",
@@ -555,7 +656,7 @@ def explicit_term_pairs(pages: list[ParsedPage]) -> list[dict]:
         # Resolve explicit component lists against later slide titles and facts.
         if re.search(r"\b(?:consists? of|components? include|major components?)\b", page.text, re.IGNORECASE):
             lines = clean_lines(page.text)
-            terms = [line.strip("\u2022\uf06e\u2013-?,:;. ") for line in lines[1:] if _valid_term(line.strip("\u2022\uf06e\u2013-?,:;. "))]
+            terms = [line.strip("\u2022\u25fc\uf06e\u2013-?,:;. ") for line in lines[1:] if _valid_term(line.strip("\u2022\u25fc\uf06e\u2013-?,:;. "))]
             for term in terms[:10]:
                 term_tokens = set(re.findall(r"[a-z0-9]+", term.casefold()))
                 ranked_targets = []

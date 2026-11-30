@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KBot question verification response 1.2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "question_type",
+    "option_assessments",
+    "assessment",
+    "answer",
+    "issues",
+    "reason",
+    "evidence_ids"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.2"
+    },
+    "option_assessments": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "verdict",
+          "reason",
+          "evidence_ids"
+        ],
+        "properties": {
+          "id": {
+            "enum": [
+              "A",
+              "B",
+              "C",
+              "D",
+              "E"
+            ]
+          },
+          "verdict": {
+            "enum": [
+              "supported",
+              "contradicted",
+              "undetermined"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "evidence_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "supported",
+                    "contradicted"
+                  ]
+                }
+              },
+              "required": [
+                "verdict"
+              ]
+            },
+            "then": {
+              "properties": {
+                "evidence_ids": {
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "assessment": {
+      "enum": [
+        "answerable",
+        "ambiguous",
+        "invalid",
+        "insufficient_evidence"
+      ]
+    },
+    "answer": {
+      "oneOf": [
+        {
+          "enum": ["TRUE", "FALSE", "A", "B", "C", "D", "E", null]
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {"enum": ["A", "B", "C", "D", "E"]}
+        }
+      ]
+    },
+    "issues": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "ambiguous_wording",
+          "multiple_correct_options",
+          "no_correct_option",
+          "malformed_question",
+          "malformed_options",
+          "missing_evidence",
+          "insufficient_evidence",
+          "evidence_conflict"
+        ]
+      }
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "evidence_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "question_type": {
+      "enum": [
+        "mcq",
+        "true_false"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "assessment": {
+            "const": "answerable"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "answer": {
+            "type": ["string", "array"]
+          },
+          "issues": {
+            "maxItems": 0
+          },
+          "evidence_ids": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "answer": {
+            "type": "null"
+          },
+          "issues": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "question_type": {
+            "const": "true_false"
+          }
+        },
+        "required": [
+          "question_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "option_assessments": {
+            "maxItems": 0
+          },
+          "answer": {
+            "enum": [
+              "TRUE",
+              "FALSE",
+              null
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "answer": {
+            "oneOf": [
+              {"enum": ["A", "B", "C", "D", "E", null]},
+              {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 5,
+                "uniqueItems": true,
+                "items": {"enum": ["A", "B", "C", "D", "E"]}
+              }
+            ]
+          },
+          "option_assessments": {
+            "minItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "question_type": {
+            "const": "mcq"
+          },
+          "issues": {
+            "not": {
+              "contains": {
+                "const": "malformed_options"
+              }
+            }
+          }
+        },
+        "required": [
+          "question_type",
+          "issues"
+        ]
+      },
+      "then": {
+        "properties": {
+          "option_assessments": {
+            "minItems": 2
+          }
+        }
+      }
+    }
+  ]
+}

@@ -53,6 +53,8 @@ def create_app(overrides: dict | None = None, enabled_modules: set[str] | None =
         "TESTING": False,
     }
     app.config.update(apply_overrides(config, overrides))
+    from common.question_verification import init_app as init_verification
+    init_verification(app)
     db.init_app(app)
     modules = enabled_modules if enabled_modules is not None else {item.strip() for item in env("STUDENT_MODULES", "exercise,notes,history").split(",") if item.strip()}
     app.config["ENABLED_STUDENT_MODULES"] = modules
