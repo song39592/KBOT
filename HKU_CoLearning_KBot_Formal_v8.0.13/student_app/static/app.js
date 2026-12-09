@@ -407,12 +407,38 @@ function setupNotes() {
   const form = document.querySelector("#notes-form");
   const answer = document.querySelector("#notes-answer");
   if (!form || !answer) return;
-  let recordId = null, lastQuestion = null, busy = false;
+  let recordId = null, busy = false;
   const expandButton = document.createElement('button');
   expandButton.type = 'button'; expandButton.className = 'btn-primary';
-  expandButton.textContent = 'Explain further with web sources';
-  // Web explanation is temporarily disabled in the UI; do not mount the button.
-  expandButton.addEventListener('click', () => { if(lastQuestion && !busy) ask(lastQuestion, true); });
+  expandButton.textContent = 'Search the web and check this answer';
+  const webCheck = document.createElement('div');
+  webCheck.setAttribute('aria-live', 'polite');
+  answer.querySelector('.answer-text').after(expandButton, webCheck);
+  expandButton.addEventListener('click', async () => {
+    if (!recordId || busy) return;
+    const checkedRecord = recordId;
+    expandButton.disabled = true;
+    webCheck.textContent = 'Searching the web and checking the answer…';
+    try {
+      const result = await api(`/api/notes/${encodeURIComponent(checkedRecord)}/web-check`, {method: 'POST'});
+      if (recordId !== checkedRecord) return;
+      const verdict = {supported: 'Supported', partial: 'Partially supported', conflict: 'Conflicting evidence', insufficient: 'Insufficient evidence'};
+      webCheck.replaceChildren(makeNode('p', result.web_answer), makeNode('strong', verdict[result.verdict]), makeNode('p', result.reason));
+      for (const source of result.sources) {
+        const link = makeNode('a', source.title);
+        link.href = source.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const row = makeNode('p');
+        row.append(link);
+        webCheck.append(row);
+      }
+    } catch (error) {
+      if (recordId === checkedRecord) webCheck.textContent = error.message;
+    } finally {
+      if (recordId === checkedRecord) expandButton.disabled = false;
+    }
+  });
   const feedback = document.querySelector('#notes-feedback');
   feedback.addEventListener('submit', async event => {
     event.preventDefault();
@@ -425,58 +451,52 @@ function setupNotes() {
   });
   form.addEventListener("submit", event => {
     event.preventDefault();
-    if(!busy) ask(jsonData(form), false);
+    if(!busy) ask(jsonData(form));
   });
-  async function ask(payload, useWeb) {
+  async function ask(payload) {
     if(busy) return;
     busy = true; expandButton.disabled = true;
-    if(!useWeb) { recordId = null; answer.classList.add('hidden'); }
-    setFormMessage(form, useWeb ? "Searching the web for a deeper explanation…" : "Preparing your explanation…");
+    recordId = null;
+    webCheck.replaceChildren();
+    answer.classList.add('hidden');
+    setFormMessage(form, "Preparing your explanation…");
     const submit = form.querySelector('button[type="submit"]');
     if (submit) submit.disabled = true;
     try {
-      const data = await api("/api/notes/ask", { method: "POST", body: JSON.stringify({...payload, web_search:useWeb}) });
-      lastQuestion = {...payload};
+      const data = await api("/api/notes/ask", { method: "POST", body: JSON.stringify(payload) });
       answer.classList.remove("hidden");
       const text = answer.querySelector(".answer-text");
       recordId = data.record_id;
       feedback.reset(); feedback.querySelector('button').disabled = false; setFormMessage(feedback, '');
       text.replaceChildren();
       const sourceLabel = document.createElement('p');
-      sourceLabel.textContent = 'Answer source: ' + ({deepseek_notes:'DeepSeek AI',coze_notes_agent:'Coze AI',local_fallback:'Local excerpts (AI unavailable or invalid response)',local_clarification:'Clarification rule'}[data.answering_source] || 'Unknown');
+      sourceLabel.textContent = 'Answer source: ' + ({deepseek_notes:'DeepSeek AI (historical answer)',coze_notes_agent:'Coze AI',local_fallback:'Local excerpts (AI unavailable or invalid response)',local_clarification:'Clarification rule'}[data.answering_source] || 'Unknown');
       sourceLabel.style.fontSize = "0.85em";
       const notice = document.createElement('p'); notice.textContent = data.evidence_message || data.answer;
       if(data.missing_information) { const missing = document.createElement('p'); missing.textContent = 'Missing / unverified: ' + data.missing_information; notice.append(missing); }
       (data.sections || []).forEach(section => {
         const heading = document.createElement('strong');
-        heading.textContent = section.kind === 'course' ? 'Course notes' : ((section.web_sources || []).length ? 'Web-retrieved explanation — outside course materials' : 'AI general knowledge — outside course materials');
+        heading.textContent = section.kind === 'course' ? 'Course notes' : 'AI general knowledge — outside course materials';
         const paragraph = document.createElement('p'); paragraph.textContent = section.text;
         let container = text;
         container.append(paragraph);
         heading.style.fontSize="0.8em"; heading.style.fontWeight="normal"; container.append(heading);
-        (section.web_sources || []).forEach(source => {
-          const link = document.createElement('a'); link.textContent = source.title;
-          link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-          const row = document.createElement('p'); row.append(link); container.append(row);
-        });
         if(section.reference_ids.length) {
           const refs = document.createElement('p'); refs.textContent = 'References: ' + section.reference_ids.map(id => '['+id+']').join(', '); text.append(refs);
         }
       });
-      if((data.web_results || []).length) {
-        const heading = document.createElement('h3'); heading.textContent = 'Additional retrieved pages'; const webDetails = document.createElement('details'); const webSummary = document.createElement('summary'); webSummary.textContent='Other web search results'; webDetails.append(webSummary); text.append(webDetails);
-        data.web_results.forEach(source => { const row = document.createElement('p'); const link = document.createElement('a'); link.textContent = source.title; link.href = source.url; link.target = '_blank'; link.rel='noopener noreferrer'; row.append(link); webDetails.append(row); });
-      }
       const evidence = document.createElement('details');
-      const summary = document.createElement('summary'); summary.textContent = 'Course coverage & search status';
+      const summary = document.createElement('summary'); summary.textContent = 'Course coverage';
       evidence.append(summary, sourceLabel, notice);
-      const searchNote = document.createElement('p'); searchNote.textContent = 'Web search: ' + (data.search_status || 'not_enabled'); evidence.append(searchNote); text.append(evidence);
+      text.append(evidence);
       if(data.evidence_status === 'clarify') text.prepend(notice);
       renderCitations("#notes-citations", data.citations);
       document.querySelectorAll('#notes-citations .citation-card').forEach((card, i) => {
         const link = document.createElement('a');
-        link.textContent = 'Open source & highlight';
+        link.textContent = 'Open source & highlight (new tab)';
         link.href = (window.location.pathname.replace(/\/notes\/?$/, '')) + '/notes/' + encodeURIComponent(data.record_id) + '/reference/' + data.citations[i].reference_id;
+        link.target = '_blank';
+        link.rel = 'noopener';
         card.append(link);
       });
       setFormMessage(form, "");

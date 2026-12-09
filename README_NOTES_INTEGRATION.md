@@ -6,7 +6,7 @@ Integrated on main `708a805918f778d9cf0a884d5cc0d3cd81ec2417` in branch `feature
 The teacher question-bank extensions and student bank-first generation remain intact.
 Original local work is retained separately. Production VM and Tailscale configuration have not been changed.
 
-Features: student answer reports; teacher feedback, corrections and Top 10; draggable dashboard shortcut; personal history and bookmarks; course/outside-course answer labels; citation page links and extracted-text highlighting; Coze/DeepSeek selection; explicit opt-in web explanation; ambiguous acronym clarification.
+Features: student answer reports; teacher feedback, corrections and Top 10; draggable dashboard shortcut; personal history and bookmarks; course/outside-course answer labels; citation page links and extracted-text highlighting; Coze web search and answer verification; ambiguous acronym clarification.
 
 Four new tables (`notes_details`, `notes_feedback`, `notes_corrections`, `notes_bookmarks`) are created through the existing application/migration startup. Existing records are retained. Historical answers without NotesDetail rows do not contribute to Top 10.
 
@@ -35,14 +35,10 @@ Local demo users: `notes_teacher` / `notes_student`, password `NotesTest2026!`.
 This launcher uses an isolated local test database; these are not production credentials.
 Stop any earlier local test service using these ports first.
 
-For DeepSeek, copy `.env.deepseek.example` to ignored `.env.deepseek` and fill in your own key. After dependencies are installed:
-
-```powershell
-.\.notes-venv\Scripts\python.exe .\HKU_CoLearning_KBot_Formal_v8.0.13\run_notes_windows.py --ai --provider deepseek --ai-env .\.env.deepseek
-```
-
-Never commit actual `.env` files, API keys, production data, or Tailscale state.
-Default answers do not search the web; the student chooses “Explain further with web sources”. Web retrieval currently uses the DeepSeek adapter. Citation highlighting is on extracted page text; the original PDF opens at its page via `#page=`, without a PDF-overlay highlight.
+The Windows launcher loads the ignored `.env.coze` file when present. Set
+`COZE_NOTES_WEB_API_BASE`, `COZE_NOTES_WEB_BOT_ID`, and
+`COZE_NOTES_WEB_TOKEN` to enable the Note web-check button. Course answers
+use local excerpts by default. Do not commit actual API credentials.
 
 ## Review and deployment
 

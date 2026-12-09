@@ -70,6 +70,39 @@ def test_question_saved_with_normalized_topic(tmp_path):
         assert db.session.get(NotesDetail,data['record_id']).topic=='dns'
         assert db.session.get(NotesQARecord,data['record_id']).student_name=='alice'
 
+    url = f"/api/notes/{data['record_id']}/web-check"
+    assert client.post(url).status_code == 503
+    agent_result = {
+        "web_answer": "DNS resolves domain names.",
+        "verdict": "supported",
+        "reason": "The course excerpt and web source agree.",
+        "sources": [
+            {"url": "https://example.org/dns", "title": "DNS reference"},
+            {"url": "javascript:alert(1)", "title": "Invalid link"},
+        ],
+    }
+
+    def request_web_check(kind, prompt, user_id):
+        assert "What is DNS?" in prompt
+        assert "DNS translates domain names" in prompt
+        return SimpleNamespace(content=json.dumps(agent_result))
+
+    app.extensions["notes_web_router"] = SimpleNamespace(
+        config=lambda kind: SimpleNamespace(configured=True),
+        request=request_web_check,
+    )
+    checked = client.post(url)
+    assert checked.status_code == 200
+    assert checked.json["ok"] is True
+    assert checked.json["sources"] == [agent_result["sources"][0]]
+    agent_result["sources"] = []
+    assert client.post(url).json["verdict"] == "insufficient"
+    agent_result.update(verdict="insufficient", reason="The search tool did not return results.")
+    assert client.post(url).json["reason"] == agent_result["reason"]
+    with client.session_transaction() as session:
+        session["student_username"] = "bob"
+    assert client.post(url).status_code == 404
+
 
 def test_structured_agent_and_invalid_citation_fallback():
     from types import SimpleNamespace
@@ -119,41 +152,6 @@ def test_reference_highlight_and_authorization(tmp_path):
     assert b'#page=2' in response.data and b'<script>bad</script>' not in response.data
     with c.session_transaction() as session: session['student_username']='bob'
     assert c.get('/notes/ref/reference/1').status_code==404
-
-
-def test_deepseek_adapter(monkeypatch):
-    from common.deepseek_notes import DeepSeekNotesRouter
-    from common.coze_transport import CozeTransportError
-    from types import SimpleNamespace
-    def post(url, **kwargs):
-        if url.endswith('/tools/search'):
-            return SimpleNamespace(status_code=200,json=lambda:{'results':[{'url':'https://example.org/dns','title':'DNS','summary':'DNS resolves names'}]})
-        assert url=='https://api.deepseek.com/chat/completions'
-        assert kwargs['json']['response_format']=={'type':'json_object'}
-        return SimpleNamespace(status_code=200,json=lambda:{'choices':[{'finish_reason':'stop','message':{'content':'{"sections":[]}'}}]})
-    monkeypatch.setattr('common.deepseek_notes.requests.post',post)
-    router=DeepSeekNotesRouter('test-key', web_search=True)
-    response = router.request(None,'Return JSON','user')
-    assert response.content=='{"sections":[]}'
-    assert response.search_status=='completed'
-    assert response.web_sources[0]['url']=='https://example.org/dns'
-    assert not DeepSeekNotesRouter('').config(None).configured
-    monkeypatch.setattr('common.deepseek_notes.requests.post',lambda *a,**k:SimpleNamespace(status_code=401))
-    with pytest.raises(CozeTransportError,match='401'):
-        router.request(None,'JSON','user')
-
-
-def test_deepseek_default_never_searches(monkeypatch):
-    from common.deepseek_notes import DeepSeekNotesRouter
-    from types import SimpleNamespace
-    calls=[]
-    def post(url, **kwargs):
-        calls.append(url)
-        return SimpleNamespace(status_code=200,json=lambda:{'choices':[{'finish_reason':'stop','message':{'content':'{}'}}]})
-    monkeypatch.setattr('common.deepseek_notes.requests.post',post)
-    response=DeepSeekNotesRouter('key').request(None,'Question','student')
-    assert calls==['https://api.deepseek.com/chat/completions']
-    assert response.search_status=='not_requested'
 
 
 @pytest.mark.parametrize('question',['what is DNF?', 'What is dnf?', 'DNF', 'Explain XYZ'])

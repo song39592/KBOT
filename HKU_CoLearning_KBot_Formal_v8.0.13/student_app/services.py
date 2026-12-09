@@ -3,6 +3,7 @@ from __future__ import annotations
 from flask import current_app
 
 from common.coze_transport import AgentConfig, AgentKind, CozeAgentRouter
+from common.config import env
 from common.knowledge_client import KnowledgeClient
 
 
@@ -40,9 +41,17 @@ def agent_router() -> CozeAgentRouter:
 
 
 
-def notes_router(web_search=False):
-    from common.config import env, env_bool
-    if env("NOTES_AI_PROVIDER", "coze") == "deepseek":
-        from common.deepseek_notes import DeepSeekNotesRouter
-        return DeepSeekNotesRouter(env("DEEPSEEK_API_KEY"), env("DEEPSEEK_MODEL", "deepseek-flash"), env("DEEPSEEK_BASE_URL", "https://api.deepseek.com"), env_bool("NOTES_AI_ENABLED", True), web_search=web_search)
-    return agent_router()
+def notes_web_router() -> CozeAgentRouter:
+    router = current_app.extensions.get("notes_web_router")
+    if router is None:
+        config = AgentConfig(
+            AgentKind.NOTES,
+            env("COZE_NOTES_WEB_API_BASE", current_app.config["COZE_API_BASE"]),
+            env("COZE_NOTES_WEB_TOKEN"),
+            env("COZE_NOTES_WEB_BOT_ID"),
+            90.0,
+            current_app.config["COZE_STREAM_ENABLED"],
+        )
+        router = CozeAgentRouter({AgentKind.NOTES: config})
+        current_app.extensions["notes_web_router"] = router
+    return router

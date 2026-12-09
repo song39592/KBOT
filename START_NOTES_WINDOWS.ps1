@@ -8,4 +8,9 @@ if (!(Test-Path $python)) {
     & $python -m pip install -r "$core/requirements.txt"
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
 }
-& $python "$core/run_notes_windows.py"
+$cozeEnv = Join-Path $PSScriptRoot ".env.coze"
+if (Test-Path -LiteralPath $cozeEnv) {
+    & $python "$core/run_notes_windows.py" --ai-env $cozeEnv
+} else {
+    & $python "$core/run_notes_windows.py"
+}

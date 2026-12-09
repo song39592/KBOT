@@ -141,7 +141,7 @@ def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentR
         return result
     term = bare_acronym(question)
     common_network_terms = {"DNS", "DNSSEC", "HTTP", "HTTPS", "TCP", "UDP", "IP", "IPV4", "IPV6", "URL", "HTML", "DHCP", "TLS", "SSL"}
-    if term and term.upper() not in common_network_terms and not getattr(router, "web_search", False):
+    if term and term.upper() not in common_network_terms:
         if not any(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", str(c.get("text", "")), re.I) for c in chunks):
             return clarify_term(term)
     references = references_from_chunks(chunks)
@@ -158,11 +158,6 @@ def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentR
                 alternatives = re.findall(r"\b[A-Z][A-Z0-9-]{1,11}\b", answer_text)
                 if not re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", answer_text, re.I) and any(t != term.upper() and sorted(t) == sorted(term.upper()) for t in alternatives):
                     return clarify_term(term)
-            allowed_web = {item['id']: item for item in getattr(response, 'web_sources', [])}
-            for section in result['sections']:
-                section['web_sources'] = [allowed_web[i] for i in dict.fromkeys(section.get('web_reference_ids', [])) if i in allowed_web] if section['kind']=='outside_course' else []
-            result['web_results'] = list(allowed_web.values())
-            result['search_status'] = getattr(response, 'search_status', 'not_enabled')
             source = getattr(router, "source", "coze_notes_agent")
         except (CozeTransportError, ValueError):
             result = None
