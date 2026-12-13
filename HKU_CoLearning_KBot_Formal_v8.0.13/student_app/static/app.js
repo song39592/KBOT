@@ -467,6 +467,7 @@ function setupNotes() {
       answer.classList.remove("hidden");
       const text = answer.querySelector(".answer-text");
       recordId = data.record_id;
+      if (data.lab_saved) form.dispatchEvent(new CustomEvent('lab-saved', {detail: recordId}));
       feedback.reset(); feedback.querySelector('button').disabled = false; setFormMessage(feedback, '');
       text.replaceChildren();
       const sourceLabel = document.createElement('p');

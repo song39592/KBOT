@@ -6,6 +6,26 @@ from student_app.app import create_app as student_app
 from teacher_app.app import create_app as teacher_app
 
 
+@pytest.mark.parametrize("question", [
+    "What's the difference between loss and risk in Bayes classifier?",
+    "How does loss compare with risk in Bayes classifier?",
+])
+def test_local_comparison_uses_direct_evidence_for_both_terms(question):
+    from common.notes_engine import local_notes_answer
+
+    result = local_notes_answer(
+        question,
+        [
+            {"reference_id": 1, "excerpt": "Bayes classifier: Definition and choice of loss function and risk."},
+            {"reference_id": 2, "excerpt": "A loss function states the penalty of choosing a wrong class."},
+            {"reference_id": 3, "excerpt": "Take a weighted average of the loss using posterior probabilities. This weighted average is the conditional risk."},
+        ],
+    )
+    assert set(result["used_reference_ids"]) == {2, 3}
+    assert "penalty of choosing a wrong class" in result["answer"]
+    assert "using posterior probabilities" in result["answer"]
+
+
 def test_sections():
     result = normalize_notes({"sections":[{"kind":"course","text":"DNS resolves names.","reference_ids":[1,999]}, {"kind":"outside_course","text":"Extra background.","reference_ids":[1]}]}, [{"reference_id":1}])
     assert result["sections"][0]["reference_ids"] == [1]

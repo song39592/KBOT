@@ -44,7 +44,10 @@ if __name__ == "__main__":
                 user.set_password("NotesTest2026!")
                 db.session.add(user)
         db.session.commit()
-    apps = [(knowledge_app(),15100), (teacher,15000), (student_app({"COZE_ENABLED":args.ai}),18000)]
+    from student_app.notes_lab import install
+    student = student_app({"COZE_ENABLED": args.ai})
+    install(student)
+    apps = [(knowledge_app({"NOTES_LOCAL_LAB": True}),15100), (teacher,15000), (student,18000)]
     servers = []
     try:
         for app, port in apps:

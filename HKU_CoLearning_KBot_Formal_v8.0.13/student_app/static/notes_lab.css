@@ -1,0 +1,20 @@
+#notes-lab { margin: 18px 0; border: 1px solid #aacdca; border-radius: 10px; background: #f5faf9; color: #153852; font-size: 14px; overflow-wrap: anywhere; }
+#notes-lab summary { cursor: pointer; font-weight: 650; padding: 10px 0; }
+#notes-lab > summary { padding: 14px 16px; color: #075c54; }
+#notes-lab summary span { float: right; font: 12px monospace; padding: 3px; }
+#notes-lab .lab-body { padding: 0 16px 16px; }
+#notes-lab .lab-tools { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:12px 0; }
+#notes-lab input, #notes-lab select { flex:1; min-width:130px; width:auto; margin:0; padding:9px; border:1px solid #99bab7; border-radius:6px; background:white; color:inherit; }
+#notes-lab button, #lab-export { padding:9px 12px; border:0; background:#076c62; color:white; cursor:pointer; font:inherit; border-radius:6px; text-decoration:none; }
+#notes-lab button:disabled { opacity:.5; cursor:default; }
+#notes-lab .lab-scroll { overflow:auto; max-height:310px; margin:10px 0; }
+#notes-lab table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; background:white; }
+#notes-lab td, #notes-lab th { text-align:left; padding:8px; border-bottom:1px solid #d5e6e5; min-width:45px; }
+#notes-lab th { position:sticky; top:0; color:#fff; background:#193f54; }
+#notes-lab tr.active { background:#d6f2eb; }
+#notes-lab .lab-link { background:none; color:#006a61; text-decoration:underline; padding:0; text-align:left; min-width:150px; }
+#notes-lab h3, #notes-lab h4 { margin:18px 0 8px; }
+#lab-message, #lab-diagnosis { font-weight:600; }
+#lab-run { border-top:1px solid #aacdca; }
+#lab-candidates details[open] { min-width:260px; }
+#lab-evidence p { border-left:3px solid #128276; padding-left:10px; }

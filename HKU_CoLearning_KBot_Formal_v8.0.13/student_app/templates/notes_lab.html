@@ -1,0 +1,50 @@
+<link rel="stylesheet" href="{{ url_for('static', filename='notes_lab.css') }}">
+<details id="notes-lab" data-build="{{ config.NOTES_LAB_BUILD }}">
+  <summary>Retrieval lab <span>LOCAL · {{ config.NOTES_LAB_BUILD }}</span></summary>
+  <div class="lab-body">
+    <p>Ask Notes saves each run here. V4 checks whether the knowledge point is supported by the chapter before using it.</p>
+    <details open>
+      <summary>Import test dataset · JSON</summary>
+      <p>Automatically match the uploaded PDF by filename. Local answers only. Keep this tab open until Excel downloads.</p>
+      <div class="lab-tools">
+        <input type="file" accept=".json" id="lab-json" aria-label="Dataset">
+        <input id="lab-label" placeholder="New experiment label" maxlength="48" aria-label="Dataset experiment">
+        <button type="button" id="lab-import">Run &amp; export</button>
+      </div>
+      <p id="lab-progress" role="status"></p>
+    </details>
+    <div class="lab-tools">
+      <select id="lab-group" aria-label="Experiment filter"><option value="">All experiments</option></select>
+      <a id="lab-export" href="/api/notes/lab/export.xlsx">Export Excel</a>
+    </div>
+    <div id="lab-stats"></div>
+    <div class="lab-scroll" id="lab-history"></div>
+    <details id="lab-batch">
+      <summary>Replay this experiment locally</summary>
+      <p>Filter to one experiment. Run each distinct question once with the current code and local answers. No web checks or student history entries. A label does not switch algorithms.</p>
+      <div class="lab-tools">
+        <input id="lab-target" maxlength="48" placeholder="New experiment label" aria-label="Replay label">
+        <button id="lab-replay" type="button">Replay</button>
+      </div>
+    </details>
+    <p id="lab-message" role="status"></p>
+    <section id="lab-run" hidden>
+      <h3 id="lab-question"></h3><p id="lab-reference"></p>
+      <p id="lab-meta"></p><p id="lab-topic-audit"></p>
+      <div class="lab-tools">
+        <label for="lab-gold">Expected pages</label>
+        <input id="lab-gold" placeholder="12, 17 or none">
+        <button type="button" id="lab-save">Save</button>
+      </div>
+      <small>All listed pages are required. Use “none” for no citation, or clear to remove. Applies across versions for the same chapter, topic and question.</small>
+      <p id="lab-diagnosis"></p>
+      <div id="lab-compare" class="lab-scroll"></div>
+      <h4>Candidate chunks · open a page to inspect its excerpt</h4>
+      <div id="lab-candidates" class="lab-scroll"></div>
+      <details><summary>Pool before diversity filtering</summary><div id="lab-pool" class="lab-scroll"></div></details>
+      <h4>Evidence selection</h4>
+      <div id="lab-evidence"></div>
+      <details><summary>Saved answer</summary><p id="lab-answer"></p></details>
+    </section>
+  </div>
+</details>

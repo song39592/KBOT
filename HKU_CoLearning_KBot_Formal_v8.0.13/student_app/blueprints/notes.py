@@ -4,7 +4,9 @@ import json
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from flask import abort, redirect, url_for, Response, Blueprint, jsonify, render_template, request, session
+from time import perf_counter
+
+from flask import current_app, abort, redirect, url_for, Response, Blueprint, jsonify, render_template, request, session
 
 from common.auth import student_login_required
 from common.coze_transport import AgentKind, CozeTransportError
@@ -12,6 +14,7 @@ from common.json_recovery import StructuredOutputError, parse_json_like
 from common.knowledge_client import KnowledgeServiceError
 from common.models import NotesQARecord, NotesDetail, NotesFeedback, NotesCorrection, NotesBookmark, db
 from common.notes_engine import answer_notes
+from common.notes_topic import retrieve_notes
 from student_app.services import agent_router, knowledge_client, notes_web_router
 
 
@@ -29,6 +32,21 @@ def notes_page():
     return render_template("notes.html", chapters=chapters, knowledge_error=error)
 
 
+def run_retrieval(question, chapter_id, topic, router, trace=None):
+    start = perf_counter()
+    search, effective = retrieve_notes(knowledge_client(), question, chapter_id, topic)
+    retrieved = perf_counter()
+    source = search["topic_audit"]["source"]
+    result = answer_notes(effective, search.get("results", []), router, session["student_username"],
+                          trace=trace, local_context=source in {"topic", "clarify"},
+                          needs_context=source == "clarify")
+    if trace is not None:
+        trace["method"] = "V4 topic assistance / " + trace.get("method", result["answering_source"])
+        trace.update(search=search, retrieval_ms=round((retrieved-start)*1000, 2),
+                     answer_ms=round((perf_counter()-retrieved)*1000, 2))
+    return result
+
+
 @bp.post("/api/notes/ask")
 @student_login_required
 def ask_notes():
@@ -40,11 +58,12 @@ def ask_notes():
         return jsonify({"ok": False, "error": "Enter a knowledge point (maximum 120 characters)."}), 400
     if not (3 <= len(question) <= 1000) or not chapter_id:
         return jsonify({"ok": False, "error": "Enter a question and select a course chapter."}), 400
+    lab = current_app.extensions.get("notes_lab")
+    trace = {} if lab else None
     try:
-        search = knowledge_client().search(question, chapter_id, 8, {})
+        result = run_retrieval(question, chapter_id, topic, agent_router(), trace)
     except KnowledgeServiceError:
         return jsonify({"ok": False, "error": "Course materials are temporarily unavailable."}), 503
-    result = answer_notes(question, search.get("results", []), agent_router(), session["student_username"])
     chapter = result["citations"][0].get("chapter", "") if result["citations"] else ""
     record = NotesQARecord(
         student_name=session["student_username"], chapter_id=chapter_id, chapter=chapter, question=question,
@@ -54,8 +73,10 @@ def ask_notes():
     db.session.add(record)
     db.session.flush()
     db.session.add(NotesDetail(record_id=record.id, topic=topic, sections_json=json.dumps(result.get("sections", []))))
+    if lab:
+        lab(record.id, chapter_id, topic, question, data.get("experiment"), result, trace)
     db.session.commit()
-    return jsonify({"ok": True, "record_id": record.id, "answering_source": result["answering_source"], "web_results": result.get("web_results", []), "search_status": result.get("search_status", "not_enabled"), "evidence_status": result["evidence_status"], "evidence_message": result["evidence_message"], "missing_information": result["missing_information"], "clarification_question": result["clarification_question"], "sections": result.get("sections", []), "answer": result["answer"], "citations": result["citations"], "insufficient_information": result["insufficient_information"]})
+    return jsonify({"ok": True, **({"lab_saved": True} if lab else {}), "record_id": record.id, "answering_source": result["answering_source"], "web_results": result.get("web_results", []), "search_status": result.get("search_status", "not_enabled"), "evidence_status": result["evidence_status"], "evidence_message": result["evidence_message"], "missing_information": result["missing_information"], "clarification_question": result["clarification_question"], "sections": result.get("sections", []), "answer": result["answer"], "citations": result["citations"], "insufficient_information": result["insufficient_information"]})
 
 
 

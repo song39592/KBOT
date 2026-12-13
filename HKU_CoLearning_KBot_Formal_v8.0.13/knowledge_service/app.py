@@ -108,6 +108,7 @@ def create_app(overrides: dict | None = None) -> Flask:
             used=data.get("used") if isinstance(data.get("used"), dict) else {},
             topic_mode=data.get("topic_mode") is True,
             neighbor_pages=data.get("neighbor_pages") or 0,
+            trace_pool=app.config.get("NOTES_LOCAL_LAB", False),
         )
         return jsonify({"ok": True, **result, "count": len(result["results"])})
 

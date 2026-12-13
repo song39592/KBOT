@@ -427,6 +427,7 @@ class KnowledgeRepository:
         used: dict | None = None,
         topic_mode: bool = False,
         neighbor_pages: int = 0,
+        trace_pool: bool = False,
     ) -> dict[str, Any]:
         limit = self._bounded_limit(limit, 8, 1, 20)
         sql = "SELECT c.*,d.filename source_file,d.label document_label FROM chunks c JOIN documents d ON d.id=c.document_id"
@@ -595,6 +596,8 @@ class KnowledgeRepository:
         return {
             "results": selected,
             "candidate_count": len(pool),
+            **({"pool": [{key: row[key] for key in ("chunk_id", "page", "relevance")}
+                         for row in pool]} if trace_pool else {}),
             "coverage_exhausted": exhausted,
             "topic_scope": scope or {},
             "retrieval_backend": semantic_backend,
