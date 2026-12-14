@@ -290,7 +290,7 @@ def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentR
                 answer_text = " ".join(section["text"] for section in result["sections"])
                 alternatives = re.findall(r"\b[A-Z][A-Z0-9-]{1,11}\b", answer_text)
                 if not re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", answer_text, re.I) and any(t != term.upper() and sorted(t) == sorted(term.upper()) for t in alternatives):
-                    return clarify_term(term)
+                    return verified if verified is not None else clarify_term(term)
             source = getattr(router, "source", "coze_notes_agent")
         except (CozeTransportError, ValueError):
             result = None

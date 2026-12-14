@@ -6,6 +6,7 @@ import pytest
 
 from common.coze_transport import CozeTransportError
 from common.models import NotesDetail, NotesQARecord, db
+from common.notes_engine import answer_notes
 from knowledge_service.app import create_app as knowledge_app
 from student_app.app import create_app
 from student_app.notes_experiment import ExperimentError
@@ -91,6 +92,17 @@ def test_coze_can_explain_but_cannot_replace_pages(services, mode):
     clarify = client.post(ASK, json={**payload, "question": "Explain this"}).json
     assert clarify["evidence_status"] == "clarify" and not clarify["citations"]
     assert called == ["alice"]
+
+
+def test_generated_acronym_transposition_keeps_verified_explanation():
+    evidence = dict(answer="DNS means Domain Name System.", citations=[
+        dict(reference_id=4, source_file="network.txt", chapter="Networks",
+             section="Names", page=12, excerpt="DNS means Domain Name System.")])
+    response = dict(evidence_status="partial", sections=[
+        dict(kind="course", text="DSN is a data source name.", reference_ids=[4])])
+    router = SimpleNamespace(config=lambda _: SimpleNamespace(configured=True),
+                             request=lambda *_: SimpleNamespace(content=json.dumps(response)))
+    assert answer_notes("What is DNS?", [], router, "alice", verified=evidence) == evidence
 
 
 def test_unavailable_encoder_uses_explicit_fallback(services):
