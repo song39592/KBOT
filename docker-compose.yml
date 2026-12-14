@@ -16,7 +16,9 @@ services:
       retries: 30
     restart: unless-stopped
   knowledge:
-    build: ./HKU_CoLearning_KBot_Formal_v8.0.13
+    build:
+      context: ./HKU_CoLearning_KBot_Formal_v8.0.13
+      target: knowledge
     command: python -m knowledge_service.run
     env_file: ./HKU_CoLearning_KBot_Formal_v8.0.13/.env
     environment:

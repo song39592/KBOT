@@ -53,6 +53,13 @@
     el('reference').textContent = r.sample ? [r.sample.id, r.sample.category, r.sample.expected_answer].join(' · ') : '';
     el('meta').textContent = [group(r), new Date(r.time).toLocaleString(), r.topic,
       r.candidates[0]?.source_file || r.chapter, r.backend, r.fusion,
+      ...(r.experiment ? [r.experiment.strategy, 'Encoder ' + score(r.experiment.embedding_ms) + ' ms',
+        'Index ' + score(r.experiment.build_ms) + ' ms'] : []),
+      ...(r.experiment?.requested_k != null ? [
+        'K ' + r.experiment.actual_k + ' / requested ' + r.experiment.requested_k,
+        r.experiment.budget_reason, 'Chapter ' + r.experiment.chapter_chunks + ' chunks',
+        'Process ' + score(r.experiment.rss_mib) + ' MiB'
+      ] : []),
       'Search ' + r.retrieval_ms + ' ms', 'Answer ' + r.answer_ms + ' ms'].join(' · ');
     const audit = r.topic_audit;
     el('topic-audit').textContent = audit ? [
@@ -64,16 +71,27 @@
     el('diagnosis').textContent = r.diagnosis + ' · Pool ' + r.pool.length + ' → Candidates ' +
       r.pages.length + ' → Cited pages ' + pages(r.cited);
     const variants = uniqueGroups(r);
-    table('compare', ['Latest per experiment', 'Top 8 pages', 'Cited', 'Recall@8', 'Citation recall'],
+    el('decomposition').hidden = !r.routes;
+    if (r.routes) {
+      const audit = r.routes;
+      el('route-summary').textContent = 'Original citations ' + pages(audit.original) + ' · ' +
+        (audit.before_review ? 'V8-E ' + pages(audit.before_review) + ' · ' : '') +
+        audit.reason + (audit.retained_context ? ' · Kept original context' : '') +
+        ' · ' + audit.initial_k + ' → ' + r.pages.length + ' chunks · ' +
+        (audit.elapsed_ms || 0) + ' ms';
+      table('routes', ['Route', 'Subquestion', 'Candidate pages', 'Selected page', 'Evidence'],
+        audit.steps.map(step => [step.anchor || step.kind, step.query, pages(step.pages), step.selected ?? '—', step.evidence || '—']));
+    }
+    table('compare', ['Latest per experiment', 'Candidate pages', 'Cited', 'Recall@K', 'Citation recall'],
       variants.map(v => [group(v), pages(v.pages), pages(v.cited), score(v.recall), score(v.citation_recall)]),
       i => variants[i].id === id);
-    table('candidates', ['Rank','Page','Lexical','Semantic','Relevance','Selection','Topic rank score','Cited'], r.candidates.map(c => {
+    table('candidates', ['Rank','Page','Lexical','Semantic','BM25','Sparse rank','Dense rank','RRF','Fusion rank','Relevance','Selection','Topic rank score','Cited'], r.candidates.map(c => {
       const detail = makeNode('details');
       detail.append(makeNode('summary', 'p. ' + c.page), makeNode('strong', c.section), makeNode('p', c.excerpt));
-      return [c.reference_id, detail, score(c.lexical), score(c.semantic), score(c.score), score(c.selection), score(c.topic_rank_score), c.cited ? 'Yes' : 'No'];
+      return [c.reference_id, detail, score(c.lexical), score(c.semantic), score(c.bm25), c.sparse_rank, c.dense_rank, score(c.rrf_relevance), c.fusion_rank, score(c.score), score(c.selection), score(c.topic_rank_score), c.cited ? 'Yes' : 'No'];
     }), i => r.candidates[i].cited);
     const ranks = new Map(r.candidates.map(c => [c.chunk_id, c.reference_id]));
-    table('pool', ['Rank','Page','Relevance','Top 8 rank'], r.pool.map((c,i) =>
+    table('pool', ['Rank','Page','Relevance','Candidate rank'], r.pool.map((c,i) =>
       [i+1, c.page, score(c.relevance), ranks.get(c.chunk_id)]));
     el('evidence').replaceChildren(makeNode('strong', r.method + ' · ' + r.status));
     r.sentences.forEach(s => el('evidence').append(makeNode('p',
@@ -87,6 +105,10 @@
           score(d.quality) + ' · Topic bonus ' + score(d.topic_bonus) + ' · Utility ' + score(d.utility)));
         info.append(makeNode('p', 'Matched terms: ' + pages(d.hits) + ' · Focus: ' +
           pages(d.focus) + ' · New terms: ' + pages(d.gain)));
+        if (d.base_score != null) info.append(makeNode('p',
+          'V3 base ' + score(d.base_score) + ' · Passage cosine ' + score(d.passage_cosine) +
+          ' · Adjustment ' + score(d.semantic_delta) + ' · ' + d.initial_gate +
+          (d.recovered ? ' → Reconsidered' : '')));
         if (!d.kept) info.append(makeNode('p', d.text));
         el('evidence').append(info);
         continue;
@@ -152,13 +174,21 @@
       return;
     }
     el('import').disabled = true;
+    el('batch').hidden = true;
     try {
       const dataset = JSON.parse(await file.text());
-      status.textContent = 'Checking PDF and running ' + (dataset.cases?.length || 0) + ' local cases…';
-      const result = await post('/import', {dataset, label});
-      status.textContent = result.count + ' saved · ' + result.exact + ' exact page sets · ' + result.file;
+      const strategy = el('strategy').value, depth = Number(el('depth').value), weight = Number(el('weight').value);
+      const groups = {all: 5, evidence: 4, budgets: 7, routes: 6, pages: 2}[strategy] || 1;
+      status.textContent = 'Running ' + (dataset.cases?.length || 0) + ' local cases × ' + groups + '…';
+      const result = await post('/import', {dataset, label, strategy, depth, weight});
+      status.textContent = result.count + ' saved · Exact page sets · ' +
+        Object.entries(result.totals).map(([name,n]) => name + ' ' + n + '/' + result.cases).join(' · ');
+      const params = new URLSearchParams();
+      result.groups.forEach(g => params.append('group', g));
+      el('batch').href = endpoint + '/export.xlsx?' + params;
+      el('batch').hidden = false;
       await refresh(null, result.group);
-      el('export').click();
+      el('batch').click();
     } catch (error) { status.textContent = error.message; }
     finally { el('import').disabled = false; }
   };

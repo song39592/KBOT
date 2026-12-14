@@ -15,7 +15,9 @@ services:
       retries: 30
 
   knowledge:
-    build: .
+    build:
+      context: .
+      target: knowledge
     command: python -m knowledge_service.run
     env_file: .env
     environment:

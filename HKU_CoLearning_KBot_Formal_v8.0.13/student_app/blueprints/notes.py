@@ -14,7 +14,8 @@ from common.json_recovery import StructuredOutputError, parse_json_like
 from common.knowledge_client import KnowledgeServiceError
 from common.models import NotesQARecord, NotesDetail, NotesFeedback, NotesCorrection, NotesBookmark, db
 from common.notes_engine import answer_notes
-from common.notes_topic import retrieve_notes
+from student_app.notes_experiment import ExperimentError
+from student_app.notes_retrieval import retrieve_answer, v9_evidence
 from student_app.services import agent_router, knowledge_client, notes_web_router
 
 
@@ -32,19 +33,34 @@ def notes_page():
     return render_template("notes.html", chapters=chapters, knowledge_error=error)
 
 
-def run_retrieval(question, chapter_id, topic, router, trace=None):
+def run_retrieval(question, chapter_id, topic, router, trace=None, *, client=None):
+    return retrieve_answer(client or knowledge_client(), question, chapter_id, topic,
+                           trace if trace is not None else {}, router=router, user_id=session["student_username"])
+
+
+def student_answer(question, chapter_id, topic, trace):
+    router = agent_router()
+    client = knowledge_client()
+    extensions = current_app.extensions
+    try:
+        if "lab_repo" in extensions:
+            # The local launcher hosts both services and needs the full audit.
+            evidence, source = v9_evidence(extensions["lab_repo"], extensions["lab_encoder"],
+                                           question, chapter_id, topic, trace)
+        elif "notes_lab" not in extensions and hasattr(client, "notes_evidence"):
+            evidence, source = client.notes_evidence(question, chapter_id, topic)
+        else:
+            raise KnowledgeServiceError("Legacy Notes client")
+    except (KnowledgeServiceError, ExperimentError) as exc:
+        current_app.logger.warning("Notes V9 unavailable, using V4: %s", exc)
+        trace.clear()
+        return run_retrieval(question, chapter_id, topic, router, trace), "V4-fallback"
     start = perf_counter()
-    search, effective = retrieve_notes(knowledge_client(), question, chapter_id, topic)
-    retrieved = perf_counter()
-    source = search["topic_audit"]["source"]
-    result = answer_notes(effective, search.get("results", []), router, session["student_username"],
-                          trace=trace, local_context=source in {"topic", "clarify"},
-                          needs_context=source == "clarify")
-    if trace is not None:
-        trace["method"] = "V4 topic assistance / " + trace.get("method", result["answering_source"])
-        trace.update(search=search, retrieval_ms=round((retrieved-start)*1000, 2),
-                     answer_ms=round((perf_counter()-retrieved)*1000, 2))
-    return result
+    result = answer_notes(question, [], router, session["student_username"],
+                          local_context=source in {"topic", "clarify"}, verified=evidence)
+    if trace:
+        trace["answer_ms"] += round((perf_counter() - start) * 1000, 2)
+    return result, "V9"
 
 
 @bp.post("/api/notes/ask")
@@ -59,9 +75,9 @@ def ask_notes():
     if not (3 <= len(question) <= 1000) or not chapter_id:
         return jsonify({"ok": False, "error": "Enter a question and select a course chapter."}), 400
     lab = current_app.extensions.get("notes_lab")
-    trace = {} if lab else None
+    trace = {}
     try:
-        result = run_retrieval(question, chapter_id, topic, agent_router(), trace)
+        result, strategy = student_answer(question, chapter_id, topic, trace)
     except KnowledgeServiceError:
         return jsonify({"ok": False, "error": "Course materials are temporarily unavailable."}), 503
     chapter = result["citations"][0].get("chapter", "") if result["citations"] else ""
@@ -76,7 +92,7 @@ def ask_notes():
     if lab:
         lab(record.id, chapter_id, topic, question, data.get("experiment"), result, trace)
     db.session.commit()
-    return jsonify({"ok": True, **({"lab_saved": True} if lab else {}), "record_id": record.id, "answering_source": result["answering_source"], "web_results": result.get("web_results", []), "search_status": result.get("search_status", "not_enabled"), "evidence_status": result["evidence_status"], "evidence_message": result["evidence_message"], "missing_information": result["missing_information"], "clarification_question": result["clarification_question"], "sections": result.get("sections", []), "answer": result["answer"], "citations": result["citations"], "insufficient_information": result["insufficient_information"]})
+    return jsonify({"ok": True, "retrieval_strategy": strategy, **({"lab_saved": True} if lab else {}), "record_id": record.id, "answering_source": result["answering_source"], "web_results": result.get("web_results", []), "search_status": result.get("search_status", "not_enabled"), "evidence_status": result["evidence_status"], "evidence_message": result["evidence_message"], "missing_information": result["missing_information"], "clarification_question": result["clarification_question"], "sections": result.get("sections", []), "answer": result["answer"], "citations": result["citations"], "insufficient_information": result["insufficient_information"]})
 
 
 

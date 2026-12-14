@@ -186,8 +186,9 @@ def select_local_evidence(question, candidates, references, trace=None):
     return selected
 
 
-def local_notes_answer(question: str, references: list[dict[str, Any]], *, trace=None, topic_by_ref=None) -> dict[str, Any]:
-    passages = select_passages(question, references, trace, topic_by_ref=topic_by_ref)
+def local_notes_answer(question: str, references: list[dict[str, Any]], *, trace=None, topic_by_ref=None,
+                       reranker=None) -> dict[str, Any]:
+    passages = select_passages(question, references, trace, topic_by_ref=topic_by_ref, reranker=reranker)
     missing = missing_compounds(question, passages) if passages else []
     return {
         "missing_information": ("The selected excerpts do not establish " + ", ".join(missing) + "."
@@ -262,7 +263,9 @@ def comparison_clarification():
 
 
 def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentRouter, user_id: str, *, trace=None,
-                 local_context=False, needs_context=False) -> dict[str, Any]:
+                 local_context=False, needs_context=False, reranker=None, verified=None) -> dict[str, Any]:
+    if verified is not None and (local_context or not verified["citations"]):
+        return verified
     if needs_context and not words(question) and re.search(r"\b(?:compare|different|difference|contrast|differ)\b", question, re.I):
         return comparison_clarification()
     if needs_context or re.fullmatch(r"(?:why|how|explain|explain (?:it|this|that)|what (?:is|does) (?:it|this|that)(?: mean)?)\W*", question.strip(), re.I):
@@ -271,10 +274,10 @@ def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentR
         return result
     term = bare_acronym(question)
     common_network_terms = {"DNS", "DNSSEC", "HTTP", "HTTPS", "TCP", "UDP", "IP", "IPV4", "IPV6", "URL", "HTML", "DHCP", "TLS", "SSL"}
-    if term and term.upper() not in common_network_terms:
+    if verified is None and term and term.upper() not in common_network_terms:
         if not any(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", str(c.get("text", "")), re.I) for c in chunks):
             return clarify_term(term)
-    references = references_from_chunks(chunks)
+    references = verified["citations"] if verified is not None else references_from_chunks(chunks)
     result = None
     source = "local_fallback"
     if not local_context and router.config(AgentKind.NOTES).configured:
@@ -291,12 +294,23 @@ def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentR
             source = getattr(router, "source", "coze_notes_agent")
         except (CozeTransportError, ValueError):
             result = None
+    if verified is not None:
+        # Keep original (possibly non-contiguous) reference IDs for links,
+        # history and highlighting. Never let generation drop a verified page.
+        if result is None:
+            return verified
+        result = apply_evidence_policy(result)
+        if set(result["used_reference_ids"]) != {r["reference_id"] for r in references}:
+            return verified
+        result.update(citations=references, answering_source=source)
+        return result
     if result is None and not words(question) and re.search(
             r"\b(?:compare|different|difference|contrast|differ)\b", question, re.I):
         return comparison_clarification()
     if result is None:
         topic_by_ref = {i: chunk["topic_terms"] for i, chunk in enumerate(chunks, 1) if chunk.get("topic_terms")}
-        result = local_notes_answer(question, references, trace=trace, topic_by_ref=topic_by_ref)
+        result = local_notes_answer(question, references, trace=trace, topic_by_ref=topic_by_ref,
+                                    reranker=reranker)
     if "sections" not in result:
         result["sections"] = [] if result["insufficient_information"] else [{"kind": "course", "text": result["answer"], "reference_ids": result["used_reference_ids"]}]
     result = apply_evidence_policy(result)

@@ -5,13 +5,52 @@
     <p>Ask Notes saves each run here. V4 checks whether the knowledge point is supported by the chapter before using it.</p>
     <details open>
       <summary>Import test dataset · JSON</summary>
-      <p>Automatically match the uploaded PDF by filename. Local answers only. Keep this tab open until Excel downloads.</p>
+      <p>Match an uploaded PDF by filename. Lab imports use local answers. Manual Ask Notes uses V9 with V4 fallback.
+        V8 compares example lookup, paired passages and independent searches with V6-B. The first BGE run builds a local index. Keep this tab open.</p>
+      <div class="lab-tools">
+        <label>Retrieval <select id="lab-strategy">
+          <option value="V4">V4 · Original lexical</option>
+          <option value="V5-A">V5-A · BM25</option>
+          <option value="V5-B">V5-B · BGE cosine</option>
+          <option value="V5-C">V5-C · Original hybrid</option>
+          <option value="V5-D">V5-D · BM25 + BGE</option>
+          <option value="all">V4 + V5 · 5 groups</option>
+          <option value="V6-R">V6-R · Rank control</option>
+          <option value="V6-A">V6-A · Passage reranking</option>
+          <option value="V6-B">V6-B · Reranking + selection</option>
+          <option value="evidence">Compare V5-D + V6-R/A/B</option>
+          <optgroup label="V7 · Candidate count">
+            <option value="budgets">Compare V7 · 7 groups</option>
+            <option value="V7-A">V7-A · Top 4</option>
+            <option value="V7-B">V7-B · Top 8 (V6-B baseline)</option>
+            <option value="V7-C">V7-C · Top 12</option>
+            <option value="V7-D">V7-D · Top 16</option>
+            <option value="V7-E">V7-E · Top 24</option>
+            <option value="V7-F">V7-F · Full chapter</option>
+            <option value="V7-G">V7-G · Adaptive</option>
+          </optgroup>
+          <optgroup label="V8 · Query decomposition">
+            <option value="routes">Compare V6-B + V8 · 6 groups</option>
+            <option value="V8-A">V8-A · Numbered examples</option>
+            <option value="V8-B">V8-B · Pair existing passages</option>
+            <option value="V8-C">V8-C · Combined prototype</option>
+            <option value="V8-D">V8-D · Combined + independent searches</option>
+            <option value="V8-E">V8-E · Independent + paired definitions</option>
+          </optgroup>
+          <optgroup label="V9 · Page evidence">
+            <option value="pages">Compare V8-E + V9 · 2 groups</option>
+            <option value="V9" selected>V9 · Verify cited pages</option>
+          </optgroup>
+        </select></label>
+        <label>Hybrid retrieval weight <input id="lab-weight" type="number" value="0.5" min="0.01" max="0.99" step="0.01"></label>
+        <label>Initial depth per route <input id="lab-depth" type="number" value="20" min="16" max="100"></label>
+      </div>
       <div class="lab-tools">
         <input type="file" accept=".json" id="lab-json" aria-label="Dataset">
-        <input id="lab-label" placeholder="New experiment label" maxlength="48" aria-label="Dataset experiment">
+        <input id="lab-label" placeholder="New experiment label" maxlength="41" aria-label="Dataset experiment">
         <button type="button" id="lab-import">Run &amp; export</button>
       </div>
-      <p id="lab-progress" role="status"></p>
+      <p id="lab-progress" role="status"></p><a id="lab-batch" hidden>Download this batch again</a>
     </details>
     <div class="lab-tools">
       <select id="lab-group" aria-label="Experiment filter"><option value="">All experiments</option></select>
@@ -39,6 +78,11 @@
       <small>All listed pages are required. Use “none” for no citation, or clear to remove. Applies across versions for the same chapter, topic and question.</small>
       <p id="lab-diagnosis"></p>
       <div id="lab-compare" class="lab-scroll"></div>
+      <section id="lab-decomposition" hidden>
+        <h4>Subquestions and evidence</h4>
+        <p id="lab-route-summary"></p>
+        <div id="lab-routes" class="lab-scroll"></div>
+      </section>
       <h4>Candidate chunks · open a page to inspect its excerpt</h4>
       <div id="lab-candidates" class="lab-scroll"></div>
       <details><summary>Pool before diversity filtering</summary><div id="lab-pool" class="lab-scroll"></div></details>

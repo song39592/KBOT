@@ -121,7 +121,7 @@ def named_terms(question):
     return set(words(" ".join(re.findall(r"\b[A-Z][A-Za-z]+\b", question))))
 
 
-def rank_passages(question, references):
+def rank_passages(question, references, *, review_unmatched=False):
     ordered = words(question)
     query = set(ordered)
     texts = strip_header([r["excerpt"] for r in references])
@@ -153,7 +153,7 @@ def rank_passages(question, references):
             quality += 0.30 * bool(identifiers.intersection(re.findall(r"\b\d+\.\d+\b", part)))
             score = 0.55 * coverage + 0.23 / math.sqrt(rank) + 0.12 * phrase + quality
             reason = ""
-            if not hits:
+            if not hits and not review_unmatched:
                 reason = "No content match"
             elif not wants_exercise and not _SOLUTION.search(part) and (
                     ("?" in part and _OPTIONS.search(part))
@@ -169,8 +169,10 @@ def rank_passages(question, references):
                 reason = "Overview without explanation"
             elif compounds and not any(c <= hits for c in compounds) and not (compare and other_names & hits):
                 reason = "Missing named compound"
-            elif len(part) < 12 or (not wants_exercise and part.endswith("?") and not re.search(r"[.!]\s", part)) or score < 0.26:
+            elif len(part) < 12 or (not wants_exercise and part.endswith("?") and not re.search(r"[.!]\s", part)) or (hits and score < 0.26):
                 reason = "Weak passage"
+            elif not hits:
+                reason = "No content match"
             yield Passage(ref["reference_id"], part, hits, focus, score, quality, coverage, not reason, reason)
 
 
@@ -192,9 +194,10 @@ def adds_direct_evidence(passage, direct, novel, named):
                if re.search(r"\b(?:states|means|refers to|is defined as)\s+$", m[0], re.I))
 
 
-def select_passages(question, references, trace=None, *, topic_by_ref=None):
+def select_passages(question, references, trace=None, *, topic_by_ref=None, reranker=None):
     """Greedy selection with explicit credit for newly covered query terms and definitions."""
-    pool = list(rank_passages(question, references))
+    pool = list(rank_passages(question, references, review_unmatched=bool(reranker and reranker.expand)))
+    details = reranker.score(question, pool) if reranker and pool else {}
     for passage in pool:
         hints = (topic_by_ref or {}).get(passage.ref)
         if passage.eligible and hints and set(hints) <= set(words(passage.text.casefold())):
@@ -221,6 +224,9 @@ def select_passages(question, references, trace=None, *, topic_by_ref=None):
         elif any(best.text.casefold() == p.text.casefold() for p in selected):
             best.reason = "Duplicate passage"
             continue
+        elif (reranker and reranker.expand and multiple and novel
+              and reranker.complement(best, selected, novel)):
+            best.reason = "Complementary pair"
         elif (multiple and (novel or len(selected) == 1) and best.score >= 0.38 * selected[0].score
               and adds_direct_evidence(best, direct, novel, named)):
             best.reason = "New direct evidence"
@@ -236,12 +242,15 @@ def select_passages(question, references, trace=None, *, topic_by_ref=None):
         covered.update(best.hits)
         focused.update(best.focus)
     if trace is not None:
-        trace.update(method="V3 evidence coverage", sentences=[
+        method = "V3 evidence coverage"
+        if reranker:
+            method = "Semantic evidence" if reranker.semantic else "Rank control"
+        trace.update(method=method, sentences=[
             dict(ref=p.ref, text=p.text, score=p.score) for p in selected],
             decisions=[dict(ref=p.ref, text=p.text, score=p.score, kept=p in selected,
                             reason=p.reason or "Three passages selected", quality=p.quality, order=p.order, topic_bonus=p.topic_bonus,
                             coverage=p.coverage, utility=p.utility, gain=p.gain,
-                            hits=sorted(p.hits), focus=sorted(p.focus))
+                            hits=sorted(p.hits), focus=sorted(p.focus), **details.get(id(p), {}))
                        for p in pool])
     return selected
 

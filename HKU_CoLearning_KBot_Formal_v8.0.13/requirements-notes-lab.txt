@@ -1,0 +1,6 @@
+# Local BGE inference for V9 in Knowledge Service and Windows Notes Lab.
+# Install alongside requirements.txt. No online model downloads are needed.
+sentence-transformers>=3.4,<4
+transformers>=4.48,<4.52
+torch>=2.6,<2.10
+numpy>=1.26,<2.4

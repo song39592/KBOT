@@ -47,6 +47,14 @@ class KnowledgeClient:
     def chapters(self) -> list[dict[str, Any]]:
         return self._request("GET", "/api/chapters").get("chapters", [])
 
+    def notes_evidence(self, question: str, chapter_id: str, topic: str) -> tuple[dict, str]:
+        # First query on a cold CPU builds the chapter embeddings.
+        response = self._request("POST", "/api/notes/evidence", timeout=max(90.0, self.timeout),
+                                 json=dict(question=question, chapter_id=chapter_id, topic=topic))
+        if response.get("strategy") != "V9" or not isinstance(response.get("result"), dict):
+            raise KnowledgeServiceError("Expected V9 evidence from Knowledge Service.")
+        return response["result"], response.get("topic_source", "question")
+
     def search(
         self,
         query: str,

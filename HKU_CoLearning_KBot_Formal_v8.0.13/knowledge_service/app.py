@@ -17,6 +17,8 @@ from werkzeug.utils import secure_filename
 from common.config import apply_overrides, env, env_bool, env_float, env_int, resolve_path
 from knowledge_service.chroma_index import ChromaKnowledgeIndex
 from knowledge_service.repository import KnowledgeRepository
+from student_app.notes_experiment import ExactBGE, ExperimentError
+from student_app.notes_retrieval import v9_evidence
 
 
 BUILD_VERSION = "knowledge-service-8.0.13"
@@ -54,6 +56,7 @@ def create_app(overrides: dict | None = None) -> Flask:
     )
     app.extensions["knowledge_repository"] = repository
     app.extensions["knowledge_chunk_index"] = index
+    app.extensions["notes_encoder"] = ExactBGE(app.config["KNOWLEDGE_EMBEDDING_MODEL_PATH"])
 
     def authorized(admin: bool) -> bool:
         expected = app.config["KNOWLEDGE_ADMIN_KEY" if admin else "KNOWLEDGE_READ_KEY"]
@@ -95,6 +98,26 @@ def create_app(overrides: dict | None = None) -> Flask:
         if not authorized(False):
             return deny()
         return jsonify({"ok": True, "chapters": repository.chapters()})
+
+    @app.post("/api/notes/evidence")
+    def notes_evidence():
+        if not authorized(False):
+            return deny()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(ok=False, error="Expected a Notes request."), 400
+        question = str(data.get("question") or "").strip()
+        chapter = str(data.get("chapter_id") or "").strip()
+        topic = " ".join(str(data.get("topic") or question).casefold().split())
+        if not chapter or not 3 <= len(question) <= 1000 or not 1 <= len(topic) <= 120:
+            return jsonify(ok=False, error="Invalid Notes question, topic or chapter."), 400
+        try:
+            result, source = v9_evidence(repository, app.extensions["notes_encoder"],
+                                         question, chapter, topic, {})
+        except ExperimentError as exc:
+            app.logger.warning("V9 retrieval unavailable: %s", exc)
+            return jsonify(ok=False, error="V9 retrieval unavailable."), 503
+        return jsonify(ok=True, strategy="V9", result=result, topic_source=source)
 
     @app.post("/api/search")
     def search():

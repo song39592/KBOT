@@ -14,14 +14,21 @@ from common.knowledge_client import KnowledgeServiceError
 from common.models import db
 from common.notes_engine import references_from_chunks
 from student_app.blueprints.notes import run_retrieval
+from student_app.notes_budget import BUDGETS
+from student_app.notes_experiment import EVIDENCE_TRIAL, PAGE_TRIAL, ROUTE_TRIAL, STRATEGIES, Experiment, ExperimentError, ExactBGE
 
 bp = Blueprint("notes_lab", __name__, url_prefix="/api/notes/lab")
 
 
-def install(app):
+def install(app, repo=None, model_path=None):
+    if repo is not None:
+        app.extensions.update(lab_repo=repo, lab_encoder=ExactBGE(model_path))
     root = Path(__file__).resolve().parents[1]
     files = ["knowledge_service/" + name + ".py" for name in ("repository", "retrieval", "app")]
     files += ["common/notes_engine.py", "common/notes_evidence.py", "common/notes_topic.py", "student_app/blueprints/notes.py", "common/knowledge_client.py"]
+    files.extend(["student_app/notes_experiment.py", "student_app/notes_rerank.py", "student_app/notes_budget.py",
+                  "student_app/notes_lab.py", "student_app/notes_pairs.py", "student_app/notes_routes.py",
+                  "student_app/notes_pages.py", "student_app/notes_retrieval.py", "common/embedding_utils.py"])
     app.config["NOTES_LAB_BUILD"] = hashlib.sha256(b"".join(
         (root / name).read_bytes() for name in files)).hexdigest()[:10]
     with app.app_context():
@@ -47,16 +54,17 @@ def save(record_id, chapter, topic, question, label, result, trace, replay=False
                                topic_match=bool(chunk.get("topic_terms")),
                                topic_rank_score=chunk.get("topic_rank_score"),
                                lexical=chunk.get("lexical_relevance"),
-                               semantic=chunk.get("semantic_relevance")))
+                               semantic=chunk.get("semantic_relevance"),
+                               **{k: chunk.get(k) for k in ("bm25", "sparse_rank", "dense_rank", "rrf_relevance", "fusion_rank")}))
     key = hashlib.sha256(json.dumps([chapter, topic, question]).encode()).hexdigest()
     data = dict(id=record_id, case=key, chapter=chapter, topic=topic, question=question,
                 label=str(label or "").strip()[:48] or "Baseline", build=current_app.config["NOTES_LAB_BUILD"],
                 time=datetime.now(timezone.utc).isoformat(timespec="seconds"), replay=replay,
                 backend=search.get("retrieval_backend"), fusion=search.get("retrieval_fusion"),
                 retrieval_ms=trace["retrieval_ms"], answer_ms=trace["answer_ms"],
-                topic_audit=search.get("topic_audit"), pool=search.get("pool", []), candidates=candidates, answer=result["answer"],
+                experiment=trace.get("experiment"), topic_audit=search.get("topic_audit"), pool=search.get("pool", []), candidates=candidates, answer=result["answer"],
                 source=result["answering_source"], status=result.get("evidence_status"),
-                decisions=trace.get("decisions", []),
+                decisions=trace.get("decisions", []), routes=trace.get("routes"),
                 method=trace.get("method", result["answering_source"]), sentences=trace.get("sentences", []))
     if sample:
         data.update(sample=sample)
@@ -84,7 +92,8 @@ def evaluate(row, expected):
                precision=len(hits)/len(cited) if cited else 0,
                reciprocal_rank=next((1/i for i, p in enumerate(pages, 1) if p in gold), 0))
     if gold - retrieved:
-        row["diagnosis"] = ("Dropped before top 8" if gold <= {p["page"] for p in row["pool"]}
+        k = (row.get("experiment") or {}).get("requested_k", len(pages) if row.get("routes") else 8)
+        row["diagnosis"] = (f"Dropped before top {k}" if gold <= {p["page"] for p in row["pool"]}
                             else "Missing from pool")
     elif gold - hits:
         row["diagnosis"] = "Missed at citation"
@@ -113,7 +122,7 @@ def get_row(record_id):
 @student_login_required
 def history():
     return jsonify(ok=True, rows=[{k: v for k, v in r.items() if k not in
-                   ("pool", "decisions", "sentences", "candidates", "answer")} for r in rows()])
+                   ("pool", "decisions", "sentences", "candidates", "answer", "routes")} for r in rows()])
 
 
 @bp.get("/<record_id>")
@@ -140,6 +149,19 @@ def set_expected(record_id):
     return jsonify(ok=True)
 
 
+def experiment(strategy, weight, depth):
+    if strategy == "V4" and "lab_repo" not in current_app.extensions:
+        return None  # original HTTP client for older lab integrations
+    if "lab_repo" not in current_app.extensions:
+        raise ExperimentError("Start the Windows Notes lab to use retrieval experiments.")
+    return Experiment(current_app.extensions["lab_repo"], current_app.extensions["lab_encoder"],
+                      strategy, weight, depth)
+
+
+def execute(client, question, chapter, topic, offline, trace):
+    return run_retrieval(question, chapter, topic, offline, trace, client=client)
+
+
 @bp.post("/<record_id>/replay")
 @student_login_required
 def replay(record_id):
@@ -150,7 +172,11 @@ def replay(record_id):
     trace = {}
     offline = CozeAgentRouter({AgentKind.NOTES: AgentConfig(AgentKind.NOTES, "", "", "")})
     try:
-        result = run_retrieval(row["question"], row["chapter"], row["topic"], offline, trace)
+        config = row.get("experiment") or {}
+        client = experiment(config.get("strategy", "V4"), config.get("weight") or 0.5, config.get("depth") or 20)
+        result = execute(client, row["question"], row["chapter"], row["topic"], offline, trace)
+    except ExperimentError as exc:
+        return jsonify(ok=False, error=str(exc)), 503
     except KnowledgeServiceError:
         return jsonify(ok=False, error="Knowledge service unavailable."), 503
     record_id = uuid4().hex
@@ -194,7 +220,18 @@ def run_dataset():
     if not isinstance(cases, list) or not 1 <= len(cases) <= 150:
         return error("Provide 1–150 cases.")
     build = current_app.config["NOTES_LAB_BUILD"]
-    if any(r["label"] == label and r["build"] == build for r in rows()):
+    mode = body.get("strategy", "V4")
+    if mode not in (*STRATEGIES, *EVIDENCE_TRIAL, *BUDGETS, *ROUTE_TRIAL, *PAGE_TRIAL, "all", "evidence", "budgets", "routes", "pages"):
+        return error("Unknown retrieval strategy.")
+    modes = {"all": STRATEGIES, "evidence": EVIDENCE_TRIAL, "budgets": tuple(BUDGETS),
+             "routes": ROUTE_TRIAL, "pages": PAGE_TRIAL}.get(mode, (mode,))
+    weight, depth = body.get("weight", 0.5), body.get("depth", 20)
+    if type(weight) not in (int, float) or not 0 < weight < 1 or type(depth) is not int or not 16 <= depth <= 100:
+        return error("Use a weight between 0 and 1 (exclusive) and depth 16–100.")
+    labels = {m: label if mode == "V4" else f"{label} / {m}" for m in modes}
+    if max(map(len, labels.values())) > 48:
+        return error("Use a shorter experiment label (up to 41 characters).")
+    if any(r["label"] in labels.values() and r["build"] == build for r in rows()):
         return error("This experiment already exists. Use a fresh label.")
     try:
         matches = [c for c in knowledge_client().chapters()
@@ -222,19 +259,24 @@ def run_dataset():
                 chapter["first_page"] <= p <= chapter["last_page"] for p in pages):
             return error(f"Case {i}: expected_pages must be a list of valid page numbers.")
     offline = CozeAgentRouter({AgentKind.NOTES: AgentConfig(AgentKind.NOTES, "", "", "")})
-    results = []
-    for c in cases:
-        trace = {}
-        try:
-            result = run_retrieval(c["question"], chapter["id"], c["topic"], offline, trace)
-        except KnowledgeServiceError:
-            return error("Search failed at " + c["id"] + ". No runs saved.")
-        results.append((c, result, trace))
-    exact = 0
-    for c, result, trace in reversed(results):
-        exact += set(c["expected_pages"]) == {ref["page"] for ref in result["citations"]}
-        sample = {k: c[k] for k in ("id", "category", "expected_answer", "expected_pages")}
-        save(uuid4().hex, chapter["id"], c["topic"], c["question"], label, result, trace, sample=sample)
-    db.session.commit()
-    return jsonify(ok=True, count=len(results), exact=exact, file=chapter["source_file"],
-                   group=label + " · " + build)
+    totals, pending = {}, []
+    try:
+        for m in modes:
+            client = experiment(m, weight, depth)
+            totals[m] = 0
+            for c in cases:
+                trace = {}
+                result = execute(client, c["question"], chapter["id"], c["topic"], offline, trace)
+                totals[m] += set(c["expected_pages"]) == {ref["page"] for ref in result["citations"]}
+                sample = {k: c[k] for k in ("id", "category", "expected_answer", "expected_pages")}
+                pending.append((labels[m], c, result, trace, sample))
+        # Do not hold the SQLite writer lock during embedding and scoring.
+        for name, c, result, trace, sample in reversed(pending):
+            save(uuid4().hex, chapter["id"], c["topic"], c["question"], name, result, trace, sample=sample)
+        db.session.commit()
+    except (ExperimentError, KnowledgeServiceError) as exc:
+        db.session.rollback()
+        return error(f"{m} failed. No runs saved. {exc}")
+    groups = [labels[m] + " · " + build for m in modes]
+    return jsonify(ok=True, count=len(cases)*len(modes), cases=len(cases), totals=totals,
+                   exact=sum(totals.values()), file=chapter["source_file"], group=groups[0], groups=groups)

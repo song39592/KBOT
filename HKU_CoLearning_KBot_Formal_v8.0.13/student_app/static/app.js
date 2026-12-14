@@ -472,6 +472,7 @@ function setupNotes() {
       text.replaceChildren();
       const sourceLabel = document.createElement('p');
       sourceLabel.textContent = 'Answer source: ' + ({deepseek_notes:'DeepSeek AI (historical answer)',coze_notes_agent:'Coze AI',local_fallback:'Local excerpts (AI unavailable or invalid response)',local_clarification:'Clarification rule'}[data.answering_source] || 'Unknown');
+      if (data.retrieval_strategy) sourceLabel.textContent += ' · Retrieval: ' + data.retrieval_strategy;
       sourceLabel.style.fontSize = "0.85em";
       const notice = document.createElement('p'); notice.textContent = data.evidence_message || data.answer;
       if(data.missing_information) { const missing = document.createElement('p'); missing.textContent = 'Missing / unverified: ' + data.missing_information; notice.append(missing); }
