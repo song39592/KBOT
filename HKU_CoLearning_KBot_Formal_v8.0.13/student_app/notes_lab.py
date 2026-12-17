@@ -1,17 +1,18 @@
-"""Opt-in diagnostics registered only by run_notes_windows.py."""
+"""Local diagnostics and optional, account-restricted server experiments."""
 import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from flask import Blueprint, abort, current_app, jsonify, request, session
-from sqlalchemy import text
+from flask import Blueprint, abort, current_app, g, jsonify, request, session
+from sqlalchemy import BigInteger, Column, Index, Integer, MetaData, String, Table, Text, text
+from sqlalchemy.dialects.mysql import LONGTEXT
 
 from common.auth import student_login_required
 from common.coze_transport import AgentConfig, AgentKind, CozeAgentRouter
 from common.knowledge_client import KnowledgeServiceError
-from common.models import db
+from common.models import User, db
 from common.notes_engine import references_from_chunks
 from student_app.blueprints.notes import run_retrieval
 from student_app.notes_budget import BUDGETS
@@ -19,8 +20,58 @@ from student_app.notes_experiment import EVIDENCE_TRIAL, PAGE_TRIAL, ROUTE_TRIAL
 
 bp = Blueprint("notes_lab", __name__, url_prefix="/api/notes/lab")
 
+# Separate metadata keeps the optional table out of normal student/teacher startup.
+server_runs = Table(
+    "notes_lab", MetaData(),
+    Column("seq", BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True),
+    Column("id", String(64), unique=True, nullable=False),
+    Column("owner", String(80), nullable=False),
+    Column("case_key", String(64), nullable=False),
+    Column("payload", Text().with_variant(LONGTEXT, "mysql"), nullable=False),
+    Column("expected", Text().with_variant(LONGTEXT, "mysql")),
+    Index("lab_owner_seq", "owner", "seq"), Index("lab_case", "owner", "case_key", "seq"),
+    mysql_engine="InnoDB", mysql_charset="utf8mb4",
+)
 
-def install(app, repo=None, model_path=None):
+
+def install_server(app):
+    ids = frozenset(int(x) for part in app.config["NOTES_LAB_USER_IDS"].split(",")
+                    if (x := part.strip()).isascii() and x.isdecimal() and len(x) <= 10 and int(x) > 0)
+    if not ids or app.secret_key == "local-development-secret-change-before-deployment" or not app.secret_key:
+        app.logger.warning("Notes lab disabled: check authorized IDs and student session secret.")
+        return
+    install(app, server_ids=ids)
+
+
+def permitted():
+    ids = current_app.extensions.get("lab_server_ids")
+    if ids is None:
+        return "notes_lab" in current_app.extensions
+    uid = session.get("student_user_id")
+    if uid not in ids:
+        return False
+    if not hasattr(g, "lab_allowed"):
+        user = db.session.get(User, uid)
+        g.lab_allowed = bool(user and user.username == session.get("student_username")
+                             and user.role.casefold() in ("student", "learner"))
+    return g.lab_allowed
+
+
+@bp.before_request
+def restrict_lab():
+    if "lab_server_ids" in current_app.extensions and not permitted():
+        abort(403 if session.get("student_username") else 401)
+
+
+def owner():
+    if "lab_server_ids" in current_app.extensions:
+        return f"uid:{session['student_user_id']}"
+    return session["student_username"]
+
+
+def install(app, repo=None, model_path=None, *, server_ids=None):
+    if server_ids:
+        app.extensions["lab_server_ids"] = server_ids
     if repo is not None:
         app.extensions.update(lab_repo=repo, lab_encoder=ExactBGE(model_path))
     root = Path(__file__).resolve().parents[1]
@@ -32,11 +83,16 @@ def install(app, repo=None, model_path=None):
     app.config["NOTES_LAB_BUILD"] = hashlib.sha256(b"".join(
         (root / name).read_bytes() for name in files)).hexdigest()[:10]
     with app.app_context():
-        if db.engine.dialect.name != "sqlite":
-            raise RuntimeError("Notes lab requires local SQLite")
-        db.session.execute(text("""CREATE TABLE IF NOT EXISTS notes_lab (
-            id TEXT PRIMARY KEY, owner TEXT NOT NULL, case_key TEXT NOT NULL,
-            payload TEXT NOT NULL, expected TEXT)"""))
+        if server_ids and db.engine.dialect.name in ("mysql", "sqlite"):
+            server_runs.create(db.engine, checkfirst=True)
+            app.extensions["lab_order"] = "seq"
+        elif db.engine.dialect.name == "sqlite":
+            db.session.execute(text("""CREATE TABLE IF NOT EXISTS notes_lab (
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, case_key TEXT NOT NULL,
+                payload TEXT NOT NULL, expected TEXT)"""))
+            app.extensions["lab_order"] = "rowid"
+        else:
+            raise RuntimeError("Notes lab requires SQLite or server MySQL")
         db.session.commit()
     app.extensions["notes_lab"] = save
     app.register_blueprint(bp)
@@ -68,11 +124,15 @@ def save(record_id, chapter, topic, question, label, result, trace, replay=False
                 method=trace.get("method", result["answering_source"]), sentences=trace.get("sentences", []))
     if sample:
         data.update(sample=sample)
+    params = dict(id=record_id, owner=owner(), key=key, data=json.dumps(data))
+    if sample and "expected_pages" in sample:
+        gold = json.dumps(sample["expected_pages"])
+    else:
+        order = current_app.extensions["lab_order"]
+        gold = db.session.execute(text(f"""SELECT expected FROM notes_lab
+            WHERE owner=:owner AND case_key=:key ORDER BY {order} DESC LIMIT 1"""), params).scalar()
     db.session.execute(text("""INSERT INTO notes_lab (id,owner,case_key,payload,expected)
-        VALUES (:id,:owner,:key,:data,COALESCE(:gold,(SELECT expected FROM notes_lab
-        WHERE owner=:owner AND case_key=:key ORDER BY rowid DESC LIMIT 1)))"""),
-        dict(id=record_id, owner=session["student_username"], key=key, data=json.dumps(data),
-             gold=json.dumps(sample["expected_pages"]) if sample and "expected_pages" in sample else None))
+        VALUES (:id,:owner,:key,:data,:gold)"""), dict(params, gold=gold))
 
 
 def evaluate(row, expected):
@@ -108,8 +168,8 @@ def rows(record_id=None):
     sql = "SELECT payload,expected FROM notes_lab WHERE owner=:owner"
     if record_id:
         sql += " AND id=:id"
-    records = db.session.execute(text(sql + " ORDER BY rowid DESC"),
-                                 dict(owner=session["student_username"], id=record_id))
+    records = db.session.execute(text(sql + " ORDER BY " + current_app.extensions["lab_order"] + " DESC"),
+                                 dict(owner=owner(), id=record_id))
     for payload, expected in records:
         yield evaluate(json.loads(payload), json.loads(expected) if expected else None)
 
@@ -144,12 +204,14 @@ def set_expected(record_id):
             return jsonify(ok=False, error="Enter positive page numbers."), 400
         pages = json.dumps(sorted(set(pages)))
     db.session.execute(text("UPDATE notes_lab SET expected=:pages WHERE owner=:owner AND case_key=:key"),
-                       dict(owner=session["student_username"], key=row["case"], pages=pages))
+                       dict(owner=owner(), key=row["case"], pages=pages))
     db.session.commit()
     return jsonify(ok=True)
 
 
 def experiment(strategy, weight, depth):
+    if "lab_server_ids" in current_app.extensions:
+        return dict(strategy=strategy, weight=weight, depth=depth)
     if strategy == "V4" and "lab_repo" not in current_app.extensions:
         return None  # original HTTP client for older lab integrations
     if "lab_repo" not in current_app.extensions:
@@ -159,6 +221,9 @@ def experiment(strategy, weight, depth):
 
 
 def execute(client, question, chapter, topic, offline, trace):
+    if isinstance(client, dict):
+        from student_app.services import knowledge_client
+        return knowledge_client().lab_evidence(question, chapter, topic, trace, **client)
     return run_retrieval(question, chapter, topic, offline, trace, client=client)
 
 
@@ -260,6 +325,8 @@ def run_dataset():
             return error(f"Case {i}: expected_pages must be a list of valid page numbers.")
     offline = CozeAgentRouter({AgentKind.NOTES: AgentConfig(AgentKind.NOTES, "", "", "")})
     totals, pending = {}, []
+    # Release the login and history read transaction before long-running HTTP calls.
+    db.session.remove()
     try:
         for m in modes:
             client = experiment(m, weight, depth)

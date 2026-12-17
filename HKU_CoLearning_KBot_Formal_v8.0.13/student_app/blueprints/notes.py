@@ -30,7 +30,8 @@ def notes_page():
         chapters = knowledge_client().chapters()
     except KnowledgeServiceError:
         error = "Course materials are temporarily unavailable."
-    return render_template("notes.html", chapters=chapters, knowledge_error=error)
+    from student_app.notes_lab import permitted
+    return render_template("notes.html", chapters=chapters, knowledge_error=error, show_lab=permitted())
 
 
 def run_retrieval(question, chapter_id, topic, router, trace=None, *, client=None):
@@ -47,13 +48,17 @@ def student_answer(question, chapter_id, topic, trace):
             # The local launcher hosts both services and needs the full audit.
             evidence, source = v9_evidence(extensions["lab_repo"], extensions["lab_encoder"],
                                            question, chapter_id, topic, trace)
-        elif "notes_lab" not in extensions and hasattr(client, "notes_evidence"):
+        elif "lab_server_ids" in extensions and trace is not None:
+            evidence = client.lab_evidence(question, chapter_id, topic, trace, strategy="V9")
+            source = trace["search"]["topic_audit"]["source"]
+        elif hasattr(client, "notes_evidence"):
             evidence, source = client.notes_evidence(question, chapter_id, topic)
         else:
             raise KnowledgeServiceError("Legacy Notes client")
     except (KnowledgeServiceError, ExperimentError) as exc:
         current_app.logger.warning("Notes V9 unavailable, using V4: %s", exc)
-        trace.clear()
+        if trace is not None:
+            trace.clear()
         return run_retrieval(question, chapter_id, topic, router, trace), "V4-fallback"
     start = perf_counter()
     result = answer_notes(question, [], router, session["student_username"],
@@ -74,8 +79,9 @@ def ask_notes():
         return jsonify({"ok": False, "error": "Enter a knowledge point (maximum 120 characters)."}), 400
     if not (3 <= len(question) <= 1000) or not chapter_id:
         return jsonify({"ok": False, "error": "Enter a question and select a course chapter."}), 400
-    lab = current_app.extensions.get("notes_lab")
-    trace = {}
+    from student_app.notes_lab import permitted
+    lab = current_app.extensions.get("notes_lab") if permitted() else None
+    trace = {} if lab else None
     try:
         result, strategy = student_answer(question, chapter_id, topic, trace)
     except KnowledgeServiceError:

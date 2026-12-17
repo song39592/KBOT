@@ -17,8 +17,8 @@ from werkzeug.utils import secure_filename
 from common.config import apply_overrides, env, env_bool, env_float, env_int, resolve_path
 from knowledge_service.chroma_index import ChromaKnowledgeIndex
 from knowledge_service.repository import KnowledgeRepository
-from student_app.notes_experiment import ExactBGE, ExperimentError
-from student_app.notes_retrieval import v9_evidence
+from student_app.notes_experiment import ExactBGE, Experiment, ExperimentError
+from student_app.notes_retrieval import retrieve_answer, v9_evidence
 
 
 BUILD_VERSION = "knowledge-service-8.0.13"
@@ -38,6 +38,7 @@ def create_app(overrides: dict | None = None) -> Flask:
         "KNOWLEDGE_CHROMA_TOP_K": env_int("KNOWLEDGE_CHROMA_TOP_K", 80, 1, 250),
         "KNOWLEDGE_DENSE_SEARCH_WEIGHT": env_float("KNOWLEDGE_DENSE_SEARCH_WEIGHT", 0.35, 0.0, 0.65),
         "TESTING": False,
+        "NOTES_LAB_USER_IDS": env("NOTES_LAB_USER_IDS"),
     }
     app.config.update(apply_overrides(config, overrides))
     if app.config["TESTING"] and not (overrides or {}).get("KNOWLEDGE_CHROMA_ENABLED"):
@@ -98,6 +99,34 @@ def create_app(overrides: dict | None = None) -> Flask:
         if not authorized(False):
             return deny()
         return jsonify({"ok": True, "chapters": repository.chapters()})
+
+    @app.post("/api/notes/lab-evidence")
+    def lab_evidence():
+        if not app.config["NOTES_LAB_USER_IDS"]:
+            return jsonify(ok=False, error="Lab disabled."), 404
+        if not authorized(False):
+            return deny()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(ok=False, error="Invalid experiment."), 400
+        question, chapter, topic, strategy = (data.get(k) for k in ("question", "chapter_id", "topic", "strategy"))
+        weight, depth = data.get("weight", 0.5), data.get("depth", 20)
+        if (not all(isinstance(v, str) and v.strip() for v in (question, chapter, topic, strategy))
+                or not 3 <= len(question) <= 1000 or len(topic) > 120 or len(chapter) > 512
+                or type(weight) not in (float, int) or not 0 < weight < 1
+                or type(depth) is not int or not 16 <= depth <= 100):
+            return jsonify(ok=False, error="Invalid experiment parameters."), 400
+        try:
+            client = Experiment(repository, app.extensions["notes_encoder"], strategy, weight, depth)
+        except ExperimentError:
+            return jsonify(ok=False, error="Unknown strategy."), 400
+        trace = {}
+        try:
+            result = retrieve_answer(client, question, chapter, topic, trace)
+        except ExperimentError as exc:
+            app.logger.warning("Lab retrieval unavailable: %s", exc)
+            return jsonify(ok=False, error="Lab retrieval unavailable."), 503
+        return jsonify(ok=True, strategy=strategy, result=result, trace=trace)
 
     @app.post("/api/notes/evidence")
     def notes_evidence():

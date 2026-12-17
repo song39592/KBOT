@@ -26,15 +26,14 @@
     <label for="notes_topic">Knowledge point (one concept or two separated by a comma)</label><input id="notes_topic" name="topic" maxlength="120" placeholder="e.g. Loss function, conditional risk" required>
     <label class="field-label" for="notes_question">Your question</label>
     <textarea id="notes_question" name="question" rows="5" maxlength="1000" required></textarea>
-    {% if config.NOTES_LAB_BUILD %}
-    <label for="lab-tag">Experiment label · local only</label>
+    {% if show_lab %}
+    <label for="lab-tag">Experiment label</label>
     <input id="lab-tag" name="experiment" maxlength="48" placeholder="Baseline" form="notes-form">
     {% endif %}
     <button class="btn-primary" type="submit" {% if not chapters %}disabled{% endif %}>Ask Notes</button>
     <p class="message hidden" aria-live="polite"></p>
   </form>
 
-  {% if config.NOTES_LAB_BUILD %}{% include "notes_lab.html" %}{% endif %}
   <article id="notes-answer" class="notes-answer hidden">
     <h2>Answer</h2>
     <div class="answer-text"></div>
@@ -46,7 +45,8 @@
       <button type="submit" class="btn-primary">Send feedback to teacher</button><p class="message" aria-live="polite"></p>
     </form>
   </article>
+  {% if show_lab %}{% include "notes_lab.html" %}{% endif %}
 </section>
 {% endblock %}
 {% block scripts %}<script>setupNotes();</script>
-{% if config.NOTES_LAB_BUILD %}<script src="{{ url_for('static', filename='notes_lab.js') }}?v={{ config.NOTES_LAB_BUILD }}"></script>{% endif %}{% endblock %}
+{% if show_lab %}<script src="{{ url_for('static', filename='notes_lab.js') }}?v={{ config.NOTES_LAB_BUILD }}"></script>{% endif %}{% endblock %}

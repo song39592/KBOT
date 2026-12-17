@@ -1,6 +1,6 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='notes_lab.css') }}">
-<details id="notes-lab" data-build="{{ config.NOTES_LAB_BUILD }}">
-  <summary>Retrieval lab <span>LOCAL · {{ config.NOTES_LAB_BUILD }}</span></summary>
+<details id="notes-lab" data-endpoint="{{ url_for('notes_lab.history') }}" data-build="{{ config.NOTES_LAB_BUILD }}">
+  <summary>Retrieval lab <span>{{ 'SERVER' if config.NOTES_LAB_USER_IDS else 'LOCAL' }} · {{ config.NOTES_LAB_BUILD }}</span></summary>
   <div class="lab-body">
     <p>Ask Notes saves each run here. V4 checks whether the knowledge point is supported by the chapter before using it.</p>
     <details open>
@@ -54,12 +54,12 @@
     </details>
     <div class="lab-tools">
       <select id="lab-group" aria-label="Experiment filter"><option value="">All experiments</option></select>
-      <a id="lab-export" href="/api/notes/lab/export.xlsx">Export Excel</a>
+      <a id="lab-export" href="{{ url_for('notes_lab.export') }}">Export Excel</a>
     </div>
     <div id="lab-stats"></div>
     <div class="lab-scroll" id="lab-history"></div>
     <details id="lab-batch">
-      <summary>Replay this experiment locally</summary>
+      <summary>Replay this experiment</summary>
       <p>Filter to one experiment. Run each distinct question once with the current code and local answers. No web checks or student history entries. A label does not switch algorithms.</p>
       <div class="lab-tools">
         <input id="lab-target" maxlength="48" placeholder="New experiment label" aria-label="Replay label">

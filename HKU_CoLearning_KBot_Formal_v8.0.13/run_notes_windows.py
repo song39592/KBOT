@@ -48,7 +48,7 @@ if __name__ == "__main__":
                 db.session.add(user)
         db.session.commit()
     from student_app.notes_lab import install
-    student = student_app({"COZE_ENABLED": args.ai})
+    student = student_app({"COZE_ENABLED": args.ai, "NOTES_LAB_USER_IDS": ""})
     knowledge = knowledge_app({"NOTES_LOCAL_LAB": True})
     install(student, knowledge.extensions["knowledge_repository"], knowledge.config["KNOWLEDGE_EMBEDDING_MODEL_PATH"])
     apps = [(knowledge,15100), (teacher,15000), (student,18000)]

@@ -36,7 +36,9 @@ def test_lab(tmp_path):
     assert client.get(url).status_code == 401
     with client.session_transaction() as s:
         s["student_username"] = "test"
-    assert b"Retrieval lab" in client.get("/notes").data
+    page = client.get("/notes").data
+    assert b"Retrieval lab" in page
+    assert page.index(b'id="notes-form"') < page.index(b'id="notes-answer"') < page.index(b'id="notes-lab"')
     for question in ["=loss and risk?", "Explain this"]:
         resp = client.post("/api/notes/ask", json=dict(topic="Classifier", chapter_id="bayes", question=question))
         assert resp.json["lab_saved"]

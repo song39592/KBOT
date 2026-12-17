@@ -44,6 +44,15 @@ class KnowledgeClient:
     def health(self) -> dict[str, Any]:
         return self._request("GET", "/health")
 
+    def lab_evidence(self, question, chapter_id, topic, trace, *, strategy, weight=0.5, depth=20):
+        response = self._request("POST", "/api/notes/lab-evidence", timeout=max(180.0, self.timeout),
+                                 json=dict(question=question, chapter_id=chapter_id, topic=topic,
+                                           strategy=strategy, weight=weight, depth=depth))
+        if response.get("strategy") != strategy or not isinstance(response.get("trace"), dict):
+            raise KnowledgeServiceError("Unexpected experiment response.")
+        trace.update(response["trace"])
+        return response["result"]
+
     def chapters(self) -> list[dict[str, Any]]:
         return self._request("GET", "/api/chapters").get("chapters", [])
 

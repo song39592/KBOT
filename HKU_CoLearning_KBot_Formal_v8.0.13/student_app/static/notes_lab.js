@@ -1,7 +1,7 @@
 (() => {
   const el = name => document.getElementById('lab-' + name);
   const panel = document.getElementById('notes-lab');
-  const endpoint = '/api/notes/lab';
+  const endpoint = panel.dataset.endpoint;
   const group = r => r.label + ' · ' + r.build;
   const pages = values => values === null ? 'Unlabelled' : values.join(', ') || '—';
   const score = n => n == null ? '—' : n.toFixed(3);
@@ -179,7 +179,7 @@
       const dataset = JSON.parse(await file.text());
       const strategy = el('strategy').value, depth = Number(el('depth').value), weight = Number(el('weight').value);
       const groups = {all: 5, evidence: 4, budgets: 7, routes: 6, pages: 2}[strategy] || 1;
-      status.textContent = 'Running ' + (dataset.cases?.length || 0) + ' local cases × ' + groups + '…';
+      status.textContent = 'Running ' + (dataset.cases?.length || 0) + ' cases × ' + groups + '…';
       const result = await post('/import', {dataset, label, strategy, depth, weight});
       status.textContent = result.count + ' saved · Exact page sets · ' +
         Object.entries(result.totals).map(([name,n]) => name + ' ' + n + '/' + result.cases).join(' · ');
