@@ -52,6 +52,7 @@ def create_app(overrides: dict | None = None, enabled_modules: set[str] | None =
         "SESSION_COOKIE_SECURE": env_bool("SESSION_COOKIE_SECURE", env("KBOT_ENV", "development").casefold() == "production"),
         "TESTING": False,
         "NOTES_LAB_USER_IDS": env("NOTES_LAB_USER_IDS"),
+        "NOTES_STRATEGY": (env("KBOT_NOTES_STRATEGY") or "V10").upper(),
     }
     app.config.update(apply_overrides(config, overrides))
     from common.question_verification import init_app as init_verification

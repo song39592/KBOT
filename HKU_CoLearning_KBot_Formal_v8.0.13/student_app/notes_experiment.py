@@ -16,6 +16,7 @@ STRATEGIES = ("V4", "V5-A", "V5-B", "V5-C", "V5-D")
 EVIDENCE_TRIAL = ("V5-D", "V6-R", "V6-A", "V6-B")
 ROUTE_TRIAL = ("V6-B", "V8-A", "V8-B", "V8-C", "V8-D", "V8-E")
 PAGE_TRIAL = ("V8-E", "V9")
+JOINT_TRIAL = ("V9", "V10")
 
 
 class ExperimentError(RuntimeError):
@@ -100,13 +101,13 @@ class ExactBGE:
 class Experiment:
     """Per-request client. Never mutate the shared knowledge repository or global settings."""
     def __init__(self, repo, encoder, strategy, weight=0.5, depth=20):
-        if strategy not in (*STRATEGIES, *EVIDENCE_TRIAL, *BUDGETS, *ROUTE_TRIAL, *PAGE_TRIAL) or not 0 < weight < 1 or not 16 <= depth <= 100:
+        if strategy not in (*STRATEGIES, *EVIDENCE_TRIAL, *BUDGETS, *ROUTE_TRIAL, *PAGE_TRIAL, *JOINT_TRIAL) or not 0 < weight < 1 or not 16 <= depth <= 100:
             raise ExperimentError("Check strategy, semantic weight (0–1 exclusive) and depth (16–100).")
         self.repo = copy(repo)
         self.strategy, self.encoder = strategy, encoder
-        self.retrieval = "V5-D" if strategy in (*EVIDENCE_TRIAL, *BUDGETS, *ROUTE_TRIAL, *PAGE_TRIAL) else strategy
+        self.retrieval = "V5-D" if strategy in (*EVIDENCE_TRIAL, *BUDGETS, *ROUTE_TRIAL, *PAGE_TRIAL, *JOINT_TRIAL) else strategy
         self.budget_info = {}
-        self.decompose = strategy in PAGE_TRIAL or strategy.startswith("V8-")
+        self.decompose = strategy in (*PAGE_TRIAL, *JOINT_TRIAL) or strategy.startswith("V8-")
         self.reranker = (EvidenceReranker(encoder, expand=self.decompose or strategy == "V6-B" or strategy in BUDGETS,
                                            semantic=strategy != "V6-R")
                          if strategy.startswith("V6-") or self.decompose or strategy in BUDGETS else None)

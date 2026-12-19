@@ -388,9 +388,50 @@ def create_app(overrides: dict | None = None) -> Flask:
                 "status": "success",
                 "message": f"'{document.get('filename', uploaded.filename)}' added to the knowledge base — {document.get('chunk_count', 0)} chunks",
                 "doc_id": document.get("id"),
+                "duplicate": bool(document.get("duplicate")),
+                "extraction": document.get("extraction"),
             }), 201
         except KnowledgeServiceError as exc:
             return jsonify({"status": "error", "message": str(exc)}), 503
+
+    @app.get("/knowledge/extraction/<document_id>")
+    @app.post("/knowledge/extraction/<document_id>/retry")
+    @login_required
+    def knowledge_extraction(document_id):
+        if not (len(document_id)==24 and all(ch in "0123456789abcdef" for ch in document_id)):
+            return jsonify(ok=False, error="Invalid document ID."), 400
+        retry = request.method == "POST"
+        if retry:
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict) or body.get("retry") is not True:
+                return jsonify(ok=False, error="Explicit retry required."), 400
+        try:
+            report = knowledge_client().extraction_report(document_id, retry=retry)
+            return jsonify(ok=True, report=report)
+        except KnowledgeServiceError as exc:
+            return jsonify(ok=False, error=str(exc)), 503
+
+    @app.post("/knowledge/extraction/<document_id>/review")
+    @login_required
+    def knowledge_review_region(document_id):
+        if not re.fullmatch(r"[0-9a-f]{24}", document_id):
+            return jsonify(ok=False,error="Invalid document ID."), 400
+        data = request.get_json(silent=True)
+        if not isinstance(data,dict) or data.get("action") not in ("preview","recheck","approve","edit","ignore"):
+            return jsonify(ok=False,error="Expected an explicit review action."), 400
+        data["teacher"] = current_user.username
+        try:
+            response = knowledge_client().review_extraction(document_id,data)
+            return jsonify(response), 200, {"Cache-Control":"no-store"}
+        except KnowledgeServiceError as exc:
+            return jsonify(ok=False,error=str(exc)), 409
+
+    @app.get("/knowledge/report/<document_id>")
+    @login_required
+    def extraction_page(document_id):
+        if len(document_id)!=24 or any(ch not in "0123456789abcdef" for ch in document_id):
+            return "Invalid document ID", 400
+        return render_template("pdf_report.html", document_id=document_id)
 
     @app.post("/question_bank/items")
     @login_required

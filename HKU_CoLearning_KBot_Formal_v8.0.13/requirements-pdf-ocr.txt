@@ -1,0 +1,6 @@
+# Optional local PDF OCR. Install in addition to requirements.txt.
+# Set KBOT_TESSDATA to a directory containing eng.traineddata.
+# KBOT_PDF_OCR=tesseract needs only tesserocr. Hybrid and numeric also need
+# RapidOCR (including its OpenCV and NumPy dependencies).
+tesserocr==2.13.0
+rapidocr-onnxruntime==1.4.4

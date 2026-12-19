@@ -5,7 +5,7 @@
     <p>Ask Notes saves each run here. V4 checks whether the knowledge point is supported by the chapter before using it.</p>
     <details open>
       <summary>Import test dataset · JSON</summary>
-      <p>Match an uploaded PDF by filename. Lab imports use local answers. Manual Ask Notes uses V9 with V4 fallback.
+      <p>Match an uploaded PDF by filename. Lab imports use local answers. Manual Ask Notes uses {{ config.NOTES_STRATEGY }} with fallback.
         V8 compares example lookup, paired passages and independent searches with V6-B. The first BGE run builds a local index. Keep this tab open.</p>
       <div class="lab-tools">
         <label>Retrieval <select id="lab-strategy">
@@ -39,7 +39,11 @@
           </optgroup>
           <optgroup label="V9 · Page evidence">
             <option value="pages">Compare V8-E + V9 · 2 groups</option>
-            <option value="V9" selected>V9 · Verify cited pages</option>
+            <option value="V9"{% if config.NOTES_STRATEGY == 'V9' %} selected{% endif %}>V9 · Verify cited pages</option>
+          </optgroup>
+          <optgroup label="V10.1 · PDF page context">
+            <option value="joint">Compare V9 + V10 · 2 groups</option>
+            <option value="V10"{% if config.NOTES_STRATEGY == 'V10' %} selected{% endif %}>V10.1 · Match page text, OCR and formulas</option>
           </optgroup>
         </select></label>
         <label>Hybrid retrieval weight <input id="lab-weight" type="number" value="0.5" min="0.01" max="0.99" step="0.01"></label>

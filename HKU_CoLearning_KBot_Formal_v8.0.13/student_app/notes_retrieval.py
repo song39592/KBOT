@@ -27,16 +27,16 @@ def retrieve_answer(client, question, chapter, topic, trace, *, router=None, use
                  answer_ms=round((perf_counter()-retrieved)*1000, 2))
     if strategy:
         if client.decompose:
-            result = decompose(client, chapter, result, trace)
+            result = decompose(client, chapter, result, trace, topic=topic)
         trace["experiment"] = client.audit()
         if client.strategy != "V4":
             trace["method"] = client.strategy + " / " + trace["method"]
     return result
 
 
-def v9_evidence(repository, encoder, question, chapter, topic, trace):
+def v9_evidence(repository, encoder, question, chapter, topic, trace, *, strategy="V9"):
     # A request owns its rankings, chapter rows and reranker. Only the locked
     # embedding cache is shared. Never ask an LLM to choose the pages.
-    client = Experiment(repository, encoder, "V9")
+    client = Experiment(repository, encoder, strategy)
     result = retrieve_answer(client, question, chapter, topic, trace)
     return result, trace["search"]["topic_audit"]["source"]

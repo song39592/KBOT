@@ -11,6 +11,9 @@ os.environ.setdefault("OMP_NUM_THREADS", "4")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 parser = argparse.ArgumentParser()
 parser.add_argument('--ai', action='store_true', help='Enable real AI requests')
+pdf_mode = parser.add_mutually_exclusive_group()
+pdf_mode.add_argument('--pdf-coze', action='store_true', help='Enable automatic PDF crop recognition on teacher uploads')
+pdf_mode.add_argument('--pdf-local', action='store_true', help='Use the same local PDF and Note pipeline without remote OCR')
 parser.add_argument('--ai-env', help='Read AI settings from this local env file')
 args = parser.parse_args()
 if args.ai_env:
@@ -31,7 +34,11 @@ os.environ["TEACHER_CHROMA_ENABLED"] = "false"
 os.environ["KNOWLEDGE_ADMIN_KEY"] = "windows-local-admin"
 os.environ["KNOWLEDGE_READ_KEY"] = "windows-local-read"
 os.environ["APP_SECRET_KEY"] = "windows-local-test-only-secret"
-os.environ["COZE_ENABLED"] = "true" if args.ai else "false"
+os.environ["COZE_ENABLED"] = "true" if args.ai or args.pdf_coze else "false"
+os.environ["KBOT_PDF_COZE"] = "on" if args.pdf_coze else "off"
+if args.pdf_coze or args.pdf_local:
+    os.environ.update(KBOT_PDF_MATH="structure", KBOT_PDF_OCR="numeric",
+                      KBOT_PDF_TITLE_LAYERS="on")
 from knowledge_service.app import create_app as knowledge_app
 from teacher_app.app import create_app as teacher_app
 from student_app.app import create_app as student_app
@@ -62,6 +69,8 @@ if __name__ == "__main__":
         print("Student: http://127.0.0.1:18000  (notes_student)", flush=True)
         print("Local test password: NotesTest2026! | Ctrl+C to stop", flush=True)
         print("Course answers: Coze enabled." if args.ai else "Course answers: local excerpts.", flush=True)
+        print("Notes retrieval preference:", student.config["NOTES_STRATEGY"], flush=True)
+        print("PDF recognition: automatic Coze fallback." if args.pdf_coze else "PDF recognition: local only.", flush=True)
         threading.Event().wait()
     except KeyboardInterrupt:
         pass

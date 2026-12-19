@@ -15,9 +15,21 @@ def _page(pages, number: int):
 
 
 class DocumentChunkingTests(unittest.TestCase):
-    def setUp(self):
-        self.pages = parse_document(PDF.read_bytes(), PDF.name)
-        self.chunks = split_chunks(self.pages)
+    @classmethod
+    def setUpClass(cls):
+        cls.pages = parse_document(PDF.read_bytes(), PDF.name)
+        cls.chunks = split_chunks(cls.pages)
+
+    def test_staggered_gps_diagram_does_not_consume_the_paragraphs(self):
+        page = _page(self.pages, 77)
+        self.assertFalse(any(b.kind == "table_row" for b in page.blocks))
+        for text in (page.text, "\n".join(c["text"] for c in self.chunks if c["page"] == 77)):
+            for phrase in ("Antenna receives the GPS signals", "A filtering eliminates",
+                           "delay locked loops where multiple", "carrier phases and navigation data",
+                           "determine the time difference"):
+                self.assertEqual(text.count(phrase), 1)
+            self.assertNotIn("Dpeslay", text)
+            self.assertFalse(any("Delay Locked Loops Delay" in f for f in fact_sentences(text)))
 
     def test_bullet_slide_stays_in_one_chunk(self):
         chunks = [chunk for chunk in self.chunks if chunk["page"] == 12]
@@ -158,6 +170,32 @@ class DocumentChunkingTests(unittest.TestCase):
         self.assertEqual(blocks[2].text, "1. Apply DWT to the signal;")
         self.assertEqual(blocks[3].text, "2. Remove coefficients below the threshold;")
         self.assertEqual(blocks[4].text, "3. Reconstruct the signal using IDWT.")
+
+
+class FormulaUploadTests(unittest.TestCase):
+    def test_distinct_and_repeated_formulas_with_identical_lexical_keys(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from knowledge_service import repository
+        from knowledge_service.document_parser import ParsedPage, ParsedBlock
+
+        values = ("σ^{2}=1", "μ_{2}=1", "σ^{2}=1")
+        page = ParsedPage(1, "Formula", "Chapter", "Section",
+                          tuple(ParsedBlock(v, "math") for v in values))
+        keys = []
+        for _ in range(2):
+            with TemporaryDirectory() as tmp, patch.object(repository, "parse_document", return_value=[page]):
+                repo = repository.KnowledgeRepository(tmp)
+                doc = repo.upload(b"fixture", "equations.pdf")
+                self.assertTrue(repo.upload(b"fixture", "equations.pdf")["duplicate"])
+                with repo._connect() as db:
+                    rows = db.execute("SELECT text,knowledge_key FROM chunks ORDER BY position").fetchall()
+                self.assertEqual([r["text"] for r in rows], ["[MATH] " + x for x in values])
+                keys.append([r["knowledge_key"] for r in rows])
+                self.assertEqual(len(set(keys[-1])), 3)
+                self.assertEqual(keys[-1][0], "K-" + repository.fingerprint(
+                    f"{doc['id']}:1:[MATH] {values[0]}"))
+        self.assertEqual(keys[0], keys[1])
 
 
 if __name__ == "__main__":

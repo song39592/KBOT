@@ -43,29 +43,38 @@ def student_answer(question, chapter_id, topic, trace):
     router = agent_router()
     client = knowledge_client()
     extensions = current_app.extensions
-    try:
+    def retrieve(strategy):
         if "lab_repo" in extensions:
             # The local launcher hosts both services and needs the full audit.
-            evidence, source = v9_evidence(extensions["lab_repo"], extensions["lab_encoder"],
-                                           question, chapter_id, topic, trace)
+            return v9_evidence(extensions["lab_repo"], extensions["lab_encoder"],
+                               question, chapter_id, topic, trace, strategy=strategy)
         elif "lab_server_ids" in extensions and trace is not None:
-            evidence = client.lab_evidence(question, chapter_id, topic, trace, strategy="V9")
-            source = trace["search"]["topic_audit"]["source"]
+            data = client.lab_evidence(question, chapter_id, topic, trace, strategy=strategy)
+            return data, trace["search"]["topic_audit"]["source"]
         elif hasattr(client, "notes_evidence"):
-            evidence, source = client.notes_evidence(question, chapter_id, topic)
+            if strategy == "V10":
+                return client.notes_evidence(question, chapter_id, topic, strategy=strategy)
+            return client.notes_evidence(question, chapter_id, topic)
         else:
             raise KnowledgeServiceError("Legacy Notes client")
-    except (KnowledgeServiceError, ExperimentError) as exc:
-        current_app.logger.warning("Notes V9 unavailable, using V4: %s", exc)
-        if trace is not None:
-            trace.clear()
+
+    modes = ("V10", "V9") if current_app.config.get("NOTES_STRATEGY") == "V10" else ("V9",)
+    for strategy in modes:
+        try:
+            evidence, source = retrieve(strategy)
+            break
+        except (KnowledgeServiceError, ExperimentError) as exc:
+            current_app.logger.warning("Notes %s unavailable: %s", strategy, exc)
+            if trace is not None:
+                trace.clear()
+    else:
         return run_retrieval(question, chapter_id, topic, router, trace), "V4-fallback"
     start = perf_counter()
     result = answer_notes(question, [], router, session["student_username"],
                           local_context=source in {"topic", "clarify"}, verified=evidence)
     if trace:
         trace["answer_ms"] += round((perf_counter() - start) * 1000, 2)
-    return result, "V9"
+    return result, strategy
 
 
 @bp.post("/api/notes/ask")

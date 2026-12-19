@@ -43,6 +43,7 @@ def services(tmp_path):
 
 def test_student_v9_access_history_and_source(services):
     knowledge, student, client, payload = services
+    student.config["NOTES_STRATEGY"] = "V9"
     assert knowledge.test_client().post("/api/notes/evidence", json=payload).status_code == 401
     assert student.test_client().post(ASK, json=payload).status_code == 401
     assert client.get("/api/notes/lab").status_code == 404
@@ -120,6 +121,7 @@ def test_unavailable_encoder_uses_explicit_fallback(services):
 
 def test_manual_ask_records_v9_in_lab(lab):
     app, client = lab
+    app.config["NOTES_STRATEGY"] = "V9"
     chapter = next(c for c in app.extensions["lab_repo"].chapters() if c["source_file"] == "chapter.txt")
     data = client.post(ASK, json=dict(chapter_id=chapter["id"], topic="general",
                                       question="Compare Examples 1.1 and 1.2.")).json

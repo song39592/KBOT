@@ -796,10 +796,12 @@ class StartupRegressionTests(unittest.TestCase):
             fake.engine = engine
             fake.session = sessionmaker(bind=engine)()
             changes = ensure_legacy_schema(fake)
+            fake.session.close()
             self.assertIn("users.created_at", changes)
             with engine.connect() as connection:
                 account = connection.execute(text("SELECT username,password_hash,role,created_at FROM users WHERE username='test1'")) .mappings().one()
                 record = connection.execute(text("SELECT id,grading_source,citations_json FROM student_qa_records WHERE id='old-record'")) .mappings().one()
+            engine.dispose()  # Release the SQLite file before TemporaryDirectory cleanup on Windows.
             self.assertEqual(account["password_hash"], "legacy-hash-must-not-change")
             self.assertEqual(account["role"], "student")
             self.assertIsNotNone(account["created_at"])
@@ -814,16 +816,17 @@ class StartupRegressionTests(unittest.TestCase):
         self.assertNotIn("render_template", source)
 
     def test_original_teacher_ui_and_registration_are_preserved(self):
+        # Path-prefix aware templates and V2.5 report links. Ignore checkout line endings.
         expected = {
-            "login.html": "0488f9be8dea7d0f90ad82b57a80cca46d3ec172caa7a2b9435ed7649ac8ac25",
-            "register.html": "9ea002e7e12c117ed1c8bbb2e0ada564413f4150356ed64fab46a542422eeeea",
-            "dashboard.html": "3d7c39737074ab966687f621382dd79ab94d9d4288aafe831242e47f4bb8e8a3",
+            "login.html": "98fe485a1d6edf8e75bb74f11d0011c348ef09e848ed61332a0c6f37cbdff961",
+            "register.html": "51ff432c270d74f49b4ef851e081f21525e520cb2fe324e48fe57be8656ae078",
+            "dashboard.html": "ec9118a7aac21bb0fa5a2dadb641f4c7758561e7f02df6f7bc2af5fff76da470",
         }
         for name, digest in expected.items():
-            payload = (ROOT / "teacher_app" / "templates" / name).read_bytes()
+            payload = (ROOT / "teacher_app" / "templates" / name).read_text(encoding="utf-8").encode()
             self.assertEqual(hashlib.sha256(payload).hexdigest(), digest, name)
         login = (ROOT / "teacher_app" / "templates" / "login.html").read_text(encoding="utf-8")
-        self.assertIn('href="/register"', login)
+        self.assertIn('href="{{ request.script_root }}/register"', login)
         teacher_source = (ROOT / "teacher_app" / "app.py").read_text(encoding="utf-8")
         self.assertIn('@app.route("/register", methods=["GET", "POST"])', teacher_source)
         self.assertIn('"SESSION_COOKIE_NAME": "kbot_teacher_session"', teacher_source)
@@ -935,11 +938,20 @@ class StartupRegressionTests(unittest.TestCase):
 
         teacher_env = Environment(loader=FileSystemLoader(ROOT / "teacher_app" / "templates"))
         teacher_env.globals["url_for"] = fake_url_for
-        self.assertIn("Create one", teacher_env.get_template("login.html").render())
+        teacher_env.globals["request"] = {"script_root": ""}
+        login = teacher_env.get_template("login.html").render()
+        self.assertIn("Create one", login)
+        self.assertIn('href="/register"', login)
+        teacher_env.globals["request"] = {"script_root": "/teacher"}
+        self.assertIn('href="/teacher/login"', teacher_env.get_template("register.html").render())
         dashboard = teacher_env.get_template("dashboard.html").render(
             items=[], page=1, total_pages=1, total_items=0, user={"name": "Teacher"}
         )
         self.assertIn("knowledgeInput", dashboard)
+        self.assertEqual(dashboard.count("/teacher/knowledge/report/"), 2)
+        report = teacher_env.get_template("pdf_report.html").render(document_id="abc")
+        self.assertIn('href="/teacher/"', report)
+        self.assertIn('/knowledge/extraction/', report)
 
     def test_sequential_flow_transition_contract(self):
         order = ("true_false", "mcq", "matching", "fill_blank", "short_answer")

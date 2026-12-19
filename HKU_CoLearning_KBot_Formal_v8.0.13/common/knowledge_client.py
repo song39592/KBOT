@@ -56,12 +56,12 @@ class KnowledgeClient:
     def chapters(self) -> list[dict[str, Any]]:
         return self._request("GET", "/api/chapters").get("chapters", [])
 
-    def notes_evidence(self, question: str, chapter_id: str, topic: str) -> tuple[dict, str]:
+    def notes_evidence(self, question: str, chapter_id: str, topic: str, *, strategy="V9") -> tuple[dict, str]:
         # First query on a cold CPU builds the chapter embeddings.
         response = self._request("POST", "/api/notes/evidence", timeout=max(90.0, self.timeout),
-                                 json=dict(question=question, chapter_id=chapter_id, topic=topic))
-        if response.get("strategy") != "V9" or not isinstance(response.get("result"), dict):
-            raise KnowledgeServiceError("Expected V9 evidence from Knowledge Service.")
+                                 json=dict(question=question, chapter_id=chapter_id, topic=topic, strategy=strategy))
+        if response.get("strategy") != strategy or not isinstance(response.get("result"), dict):
+            raise KnowledgeServiceError(f"Expected {strategy} evidence from Knowledge Service.")
         return response["result"], response.get("topic_source", "question")
 
     def search(
@@ -96,8 +96,18 @@ class KnowledgeClient:
         return self._request(
             "POST", "/api/admin/documents", admin=True,
             files={"file": (Path(filename).name, io.BytesIO(data))}, data={"uploaded_by": uploaded_by},
-            timeout=max(60.0, self.timeout),
+            timeout=max(300.0, self.timeout),
         )["document"]
+
+    def extraction_report(self, document_id: str, *, retry=False) -> dict[str, Any]:
+        path = f"/api/admin/documents/{document_id}/extraction"
+        if retry:
+            return self._request("POST", path + "/retry", admin=True)["report"]
+        return self._request("GET", path, admin=True)["report"]
+
+    def review_extraction(self, document_id: str, data: dict) -> dict[str, Any]:
+        return self._request("POST", f"/api/admin/documents/{document_id}/extraction/review",
+                             admin=True, json=data, timeout=max(90.0,self.timeout))
 
     def delete(self, document_id: str) -> None:
         self._request("DELETE", f"/api/admin/documents/{document_id}", admin=True)

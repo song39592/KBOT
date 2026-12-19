@@ -1,5 +1,5 @@
-# Local BGE inference for V9 in Knowledge Service and Windows Notes Lab.
-# Install alongside requirements.txt. No online model downloads are needed.
+# Local BGE and MiniLM inference for V10 and the V9 fallback.
+# Install alongside requirements.txt. Prepare MiniLM with scripts/prepare_notes_v10.py --download.
 sentence-transformers>=3.4,<4
 transformers>=4.48,<4.52
 torch>=2.6,<2.10

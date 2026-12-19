@@ -16,7 +16,7 @@ from common.models import User, db
 from common.notes_engine import references_from_chunks
 from student_app.blueprints.notes import run_retrieval
 from student_app.notes_budget import BUDGETS
-from student_app.notes_experiment import EVIDENCE_TRIAL, PAGE_TRIAL, ROUTE_TRIAL, STRATEGIES, Experiment, ExperimentError, ExactBGE
+from student_app.notes_experiment import EVIDENCE_TRIAL, JOINT_TRIAL, PAGE_TRIAL, ROUTE_TRIAL, STRATEGIES, Experiment, ExperimentError, ExactBGE
 
 bp = Blueprint("notes_lab", __name__, url_prefix="/api/notes/lab")
 
@@ -79,7 +79,7 @@ def install(app, repo=None, model_path=None, *, server_ids=None):
     files += ["common/notes_engine.py", "common/notes_evidence.py", "common/notes_topic.py", "student_app/blueprints/notes.py", "common/knowledge_client.py"]
     files.extend(["student_app/notes_experiment.py", "student_app/notes_rerank.py", "student_app/notes_budget.py",
                   "student_app/notes_lab.py", "student_app/notes_pairs.py", "student_app/notes_routes.py",
-                  "student_app/notes_pages.py", "student_app/notes_retrieval.py", "common/embedding_utils.py"])
+                  "student_app/notes_pages.py", "student_app/notes_grounding.py", "student_app/notes_retrieval.py", "common/embedding_utils.py"])
     app.config["NOTES_LAB_BUILD"] = hashlib.sha256(b"".join(
         (root / name).read_bytes() for name in files)).hexdigest()[:10]
     with app.app_context():
@@ -286,10 +286,10 @@ def run_dataset():
         return error("Provide 1–150 cases.")
     build = current_app.config["NOTES_LAB_BUILD"]
     mode = body.get("strategy", "V4")
-    if mode not in (*STRATEGIES, *EVIDENCE_TRIAL, *BUDGETS, *ROUTE_TRIAL, *PAGE_TRIAL, "all", "evidence", "budgets", "routes", "pages"):
+    if mode not in (*STRATEGIES, *EVIDENCE_TRIAL, *BUDGETS, *ROUTE_TRIAL, *PAGE_TRIAL, *JOINT_TRIAL, "all", "evidence", "budgets", "routes", "pages", "joint"):
         return error("Unknown retrieval strategy.")
     modes = {"all": STRATEGIES, "evidence": EVIDENCE_TRIAL, "budgets": tuple(BUDGETS),
-             "routes": ROUTE_TRIAL, "pages": PAGE_TRIAL}.get(mode, (mode,))
+             "routes": ROUTE_TRIAL, "pages": PAGE_TRIAL, "joint": JOINT_TRIAL}.get(mode, (mode,))
     weight, depth = body.get("weight", 0.5), body.get("depth", 20)
     if type(weight) not in (int, float) or not 0 < weight < 1 or type(depth) is not int or not 16 <= depth <= 100:
         return error("Use a weight between 0 and 1 (exclusive) and depth 16–100.")

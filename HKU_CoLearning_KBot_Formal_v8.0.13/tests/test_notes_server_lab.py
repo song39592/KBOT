@@ -1,4 +1,6 @@
 """Server lab integration with an authenticated student and a separate knowledge process API."""
+import pytest
+
 from common.models import User, db
 from student_app.app import create_app
 from tests.test_notes_student_v9 import ASK, services
@@ -16,7 +18,8 @@ def test_mysql_lab_schema():
     assert all("owner" in str(CreateIndex(idx).compile(dialect=dialect)) for idx in server_runs.indexes)
 
 
-def test_server_lab(services):
+@pytest.mark.parametrize("strategy", ["V9", "V10"])
+def test_server_lab(services, strategy):
     knowledge, original, _, question = services
     internal = knowledge.test_client()
     endpoint = "/api/notes/lab-evidence"
@@ -24,6 +27,7 @@ def test_server_lab(services):
     knowledge.config["NOTES_LAB_USER_IDS"] = "1,3"
     assert internal.post(endpoint, json={}).status_code == 401
     app = create_app(dict(TESTING=True, SECRET_KEY="test", COZE_ENABLED=False,
+                          NOTES_STRATEGY=strategy,
                           KNOWLEDGE_SERVICE_URL=original.config["KNOWLEDGE_SERVICE_URL"],
                           KNOWLEDGE_READ_KEY="read", NOTES_LAB_USER_IDS="1,3",
                           SQLALCHEMY_DATABASE_URI="sqlite:///:memory:"))
@@ -47,17 +51,18 @@ def test_server_lab(services):
     assert client.get(LAB).status_code == client.get(LAB + "/export.xlsx").status_code == 403
     assert client.post(LAB + "/import", json={}).status_code == 403
     ordinary = client.post(ASK, json=question).json
-    assert ordinary["retrieval_strategy"] == "V9" and "lab_saved" not in ordinary
+    assert ordinary["retrieval_strategy"] == strategy and "lab_saved" not in ordinary
     login("alice")
     page = client.get("/notes", headers={"X-Forwarded-Prefix": "/student"}).data
     assert b'data-endpoint="/student/api/notes/lab"' in page
+    assert f'option value="{strategy}" selected'.encode() in page
     assert page.index(b'id="notes-answer"') < page.index(b'id="notes-lab"')
     assert client.get(LAB).json["rows"] == []
     manual = client.post(ASK, json=question).json
-    assert manual["retrieval_strategy"] == "V9" and manual["lab_saved"]
+    assert manual["retrieval_strategy"] == strategy and manual["lab_saved"]
     assert manual["citations"] == ordinary["citations"]
     item = LAB + "/" + manual["record_id"]
-    assert client.get(item).json["row"]["experiment"]["strategy"] == "V9"
+    assert client.get(item).json["row"]["experiment"]["strategy"] == strategy
     assert client.post(item + "/expected", json=dict(pages=[1, 2])).json["ok"]
     replay = client.post(item + "/replay", json=dict(label="repeat")).json
     assert client.get(LAB + "/" + replay["id"]).json["row"]["expected"] == [1, 2]
