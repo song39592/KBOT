@@ -18,7 +18,7 @@ def test_mysql_lab_schema():
     assert all("owner" in str(CreateIndex(idx).compile(dialect=dialect)) for idx in server_runs.indexes)
 
 
-@pytest.mark.parametrize("strategy", ["V9", "V10"])
+@pytest.mark.parametrize("strategy", ["V9", "V10", "V11"])
 def test_server_lab(services, strategy):
     knowledge, original, _, question = services
     internal = knowledge.test_client()
@@ -70,7 +70,11 @@ def test_server_lab(services, strategy):
                 expected_answer="Entropy measures uncertainty.", topic="Entropy",
                 question="What does entropy measure?")
     dataset = dict(source_file="measure.txt", cases=[case])
-    for mode in ("pages", "all", "evidence", "budgets", "routes"):
+    # The synthetic encoder has no MiniLM model. Use the same numbered pair as
+    # the student path to exercise the comparison with explicit anchors.
+    for mode in ("pages", "all", "evidence", "budgets", "routes", "review"):
+        if mode == "review":
+            case["question"] = question["question"]
         response = client.post(LAB + "/import", json=dict(label=mode, strategy=mode, dataset=dataset))
         assert response.status_code == 200, response.json
     assert client.get(LAB + "/export.xlsx").data.startswith(b"PK")

@@ -26,8 +26,8 @@ class Segment:
     key: str = ""
 
 
-def example_index(chunks):
-    """Only index an explicit answer on the same page as the heading."""
+def example_labels(chunks):
+    """Group heading identities separately from explicit worked answers."""
     clean, layouts, answers = defaultdict(set), defaultdict(list), defaultdict(list)
     for chunk in chunks:
         for line in chunk.text.splitlines()[:3]:
@@ -48,6 +48,12 @@ def example_index(chunks):
     for number, pages in clean.items():
         for page in pages:
             labels[page].add(number)
+    return clean, labels, answers
+
+
+def example_index(chunks):
+    """Only index an explicit answer on the same page as the heading."""
+    clean, labels, answers = example_labels(chunks)
     index = {}
     for number, pages in clean.items():
         valid = [p for p in pages if answers[p]]

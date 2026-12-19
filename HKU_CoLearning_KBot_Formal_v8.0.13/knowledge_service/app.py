@@ -143,7 +143,7 @@ def create_app(overrides: dict | None = None) -> Flask:
         if not chapter or not 3 <= len(question) <= 1000 or not 1 <= len(topic) <= 120:
             return jsonify(ok=False, error="Invalid Notes question, topic or chapter."), 400
         strategy = data.get("strategy", "V9")
-        if strategy not in ("V9", "V10"):
+        if strategy not in ("V9", "V10", "V11"):
             return jsonify(ok=False, error="Unsupported Notes strategy."), 400
         try:
             result, source = v9_evidence(repository, app.extensions["notes_encoder"],

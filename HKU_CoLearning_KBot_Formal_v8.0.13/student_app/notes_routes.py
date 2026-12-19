@@ -239,8 +239,13 @@ def _joint_review(client, question, topic, result, trace):
                               initial, route["applied"], extra)
     else:
         extra["specific"] = choice[0]
+    return _apply_page_choice(client, question, result, trace, choice, "PDF page context")
+
+
+def _apply_page_choice(client, question, result, trace, choice, stage):
     if not choice:
         return result
+    search, route = trace["search"], trace["routes"]
     reason, evidence = choice
     keys = {s.key for s in evidence}
     _merge(search, [_chunk(r) for r in client.chapter_rows if r["id"] in keys])
@@ -251,7 +256,7 @@ def _joint_review(client, question, topic, result, trace):
         if "selected" in step:
             step.setdefault("match", step.pop("selected"))
     for s in evidence:
-        route["steps"].append(dict(kind="PDF page context", query=question, pages=[s.page],
+        route["steps"].append(dict(kind=stage, query=question, pages=[s.page],
                                    selected=s.page, evidence=s.text, anchor=reason))
     route.update(applied=True, reason=reason, retained_context=len(trace["sentences"]) - len(evidence))
     return updated
@@ -281,10 +286,10 @@ def decompose(client, chapter, result, trace, *, topic=""):
             routes, pair = _existing(trace, parts, cited, client.encoder)
             steps.extend(routes)
             audit["reason"] = "No reliable complementary pair"
-        if client.strategy in ("V8-D", "V8-E", "V9", "V10") and not pair and (parts := independent_parts(question)):
+        if client.strategy in ("V8-D", "V8-E", "V9", "V10", "V11") and not pair and (parts := independent_parts(question)):
             # Never infer the identity of a worked example from proximity alone.
             ids = set(re.findall(r"\bexample\s+(\d+(?:\.\d+)+)", question, re.I))
-            use_defs = client.strategy in ("V8-E", "V9", "V10") and not ids and bool(
+            use_defs = client.strategy in ("V8-E", "V9", "V10", "V11") and not ids and bool(
                 re.search(r"\b(?:compare|contrast|differences?\s+between)\b", question, re.I))
             routes, pair, extra = _independent(client, chapter, parts, use_defs)
             steps.extend(routes)
@@ -311,10 +316,18 @@ def decompose(client, chapter, result, trace, *, topic=""):
                 step.update(selected=p.page, evidence=p.text)
         else:
             audit["reason"] = "Excerpt alignment failed"
-    if client.strategy in ("V9", "V10"):
+    if client.strategy in ("V9", "V10", "V11"):
         result = _review_pages(client, question, result, trace)
-    if client.strategy == "V10":
+    if client.strategy in ("V10", "V11"):
         result = _joint_review(client, question, topic, result, trace)
+    if client.strategy == "V11":
+        from student_app.notes_v11 import review as review_evidence
+        current = list(dict.fromkeys(c["page"] for c in result["citations"]))
+        event = audit["v11"] = dict(prior_reason=audit["reason"], before=current)
+        choice = review_evidence(client.encoder, client.chapter_rows, question, topic, current, audit, event)
+        updated = _apply_page_choice(client, question, result, trace, choice, "V11 evidence review")
+        event["applied"] = updated is not result
+        result = updated
     client.reranker.elapsed = base_ms + sum(r.get("scoring_ms", 0) for r in steps)
     audit["elapsed_ms"] = round((perf_counter()-start)*1000, 2)
     extra_search = sum(r.get("search_ms", 0) for r in steps)

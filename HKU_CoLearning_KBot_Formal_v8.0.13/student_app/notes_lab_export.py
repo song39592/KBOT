@@ -235,6 +235,7 @@ def workbook(runs):
         ("V8", "A looks up two examples. B pairs original passages. C combines A and B. D also retrieves subquestions independently. E prioritizes paired definitions. Gains and losses compare each case to its own original citations before decomposition."),
         ("V9", "Reviews V8-E citations against page evidence. Route summary still compares to the original V6-B citations. Compare Runs by test ID for V8-E versus V9."),
         ("V10", "Reviews V9 using same-page body text, OCR, mathematical results and local page reranking. Use the joint comparison to isolate the effect on the same PDF index."),
+        ("V11", "Reviews V10 citations using independently retrieved clauses, formula inputs and local page evidence. Compare V10 and V11 on the same index."),
         ("Subquestions", "Route pages show branch candidates or the verified page for a page review. Independent match and cosine describe the initial local pick. A blank selected page means that step was not used in the final selection. Check Runs for the full answer."),
         ("V8 candidates", "Candidate pages are a stable union of original and branch chunks, even on fallback. Scores and ranks are local to each route. Mean route ms overlaps search and answer time. Retrieval coverage does not measure factual support."),
         ("Overview & Compare", "Latest run per chapter ID + normalized topic + question, per label and code hash. Runs retains all attempts. Compare identical case sets."),

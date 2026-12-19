@@ -52,13 +52,14 @@ def student_answer(question, chapter_id, topic, trace):
             data = client.lab_evidence(question, chapter_id, topic, trace, strategy=strategy)
             return data, trace["search"]["topic_audit"]["source"]
         elif hasattr(client, "notes_evidence"):
-            if strategy == "V10":
+            if strategy in ("V10", "V11"):
                 return client.notes_evidence(question, chapter_id, topic, strategy=strategy)
             return client.notes_evidence(question, chapter_id, topic)
         else:
             raise KnowledgeServiceError("Legacy Notes client")
 
-    modes = ("V10", "V9") if current_app.config.get("NOTES_STRATEGY") == "V10" else ("V9",)
+    modes = {"V11": ("V11", "V10", "V9"), "V10": ("V10", "V9")}.get(
+        current_app.config.get("NOTES_STRATEGY"), ("V9",))
     for strategy in modes:
         try:
             evidence, source = retrieve(strategy)
