@@ -21,8 +21,11 @@ if ($LASTEXITCODE -ne 0) {
 if ($PrepareV10) {
     & $python "$core/scripts/prepare_notes_v10.py" --download
     if ($LASTEXITCODE -ne 0) { throw "The Notes V10 model could not be prepared." }
-} elseif (!(Test-Path -LiteralPath "$core/models/ms-marco-MiniLM-L-6-v2/model.safetensors")) {
-    Write-Warning "MiniLM is missing. Run this script with -PrepareV10 for full V10 retrieval. Model-dependent requests may use V9."
+} else {
+    & $python "$core/scripts/prepare_notes_v10.py"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "MiniLM verification failed. Check the model files and run git lfs pull. Model-dependent requests may use V9."
+    }
 }
 if ($Tessdata) {
     if (!(Test-Path -LiteralPath (Join-Path $Tessdata "eng.traineddata"))) {

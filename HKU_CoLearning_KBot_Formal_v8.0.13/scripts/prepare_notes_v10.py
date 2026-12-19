@@ -1,4 +1,4 @@
-"""Verify local V10 model files. Fetch missing files only on explicit --download."""
+"""Verify the local MiniLM bundle. Use --download for missing files or LFS pointers."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -6,7 +6,8 @@ from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
 REVISION = "233902d25c440f23af6f7d6e94d2946bac0bee0a"
-MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
+DEFAULT_DIRECTORY = Path(__file__).resolve().parents[1] / "models" / "ms-marco-MiniLM-L-6-v2"
 CHECKSUMS = {
     "config.json":"380e02c93f431831be65d99a4e7e5f67c133985bf2e77d9d4eba46847190bacc",
     "model.safetensors":"821d1aa69520101d6e0737f78a042ae25b19e5cb9160701909d10434f4aeb0ae",
@@ -26,14 +27,22 @@ def verify(path, expected):
         raise ValueError("Unexpected model file digest: " + path.name)
 
 
-def main():
-    args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("--download", action="store_true")
-    args.add_argument("--directory", type=Path, default=Path(__file__).resolve().parents[1]/"models"/MODEL.split("/")[-1])
-    options = args.parse_args()
+def is_pointer(path, digest):
+    if not path.is_file() or path.stat().st_size > 1024:
+        return False
+    lines = path.read_bytes().splitlines()
+    return (len(lines) == 3 and lines[0] == b"version https://git-lfs.github.com/spec/v1"
+            and lines[1] == b"oid sha256:" + digest.encode("ascii")
+            and lines[2].startswith(b"size ") and lines[2][5:].isdigit())
+
+
+def prepare(directory, download=False):
     for name, digest in CHECKSUMS.items():
-        dest = options.directory/name
-        if not dest.exists() and options.download:
+        dest = directory / name
+        if not dest.exists() or is_pointer(dest, digest):
+            if not download:
+                reason = "is an unexpanded Git LFS pointer" if dest.exists() else "is missing"
+                raise ValueError(f"{name} {reason}. Run git lfs pull or use --download.")
             dest.parent.mkdir(exist_ok=True, parents=True)
             with NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
                 part = Path(tmp.name)
@@ -45,12 +54,23 @@ def main():
                             if output.tell() > 100_000_000:
                                 raise ValueError("Unexpected size")
                 verify(part, digest)
-                if not dest.exists():
-                    part.rename(dest)
+                if not dest.exists() or is_pointer(dest, digest):
+                    part.replace(dest)
             finally:
                 part.unlink(missing_ok=True)
         verify(dest, digest)
         print("verified", name)
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--download", action="store_true")
+    args.add_argument("--directory", type=Path, default=DEFAULT_DIRECTORY)
+    options = args.parse_args()
+    try:
+        prepare(options.directory, options.download)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"MiniLM verification failed. {exc}") from None
 
 
 if __name__ == "__main__":

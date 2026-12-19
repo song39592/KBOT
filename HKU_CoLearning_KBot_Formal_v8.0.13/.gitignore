@@ -6,7 +6,6 @@ data/windows-notes-test/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-models/ms-marco-MiniLM-L-6-v2/
 data/shared/*.db*
 data/knowledge/*.db*
 data/knowledge/uploads/*
