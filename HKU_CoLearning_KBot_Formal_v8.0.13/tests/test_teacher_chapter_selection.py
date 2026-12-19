@@ -45,10 +45,14 @@ def workflow(knowledge_server, real_pdf, tmp_path):
     chapter = re.search(r'<option value="([^"]+)"[^>]*>Chapter 3', page.text).group(1)
     with teacher.session_transaction() as state:
         csrf = state['bank_csrf']
+    # Confirmation verifies the exact previewed bytes. Re-saving an XLSX can
+    # change its timestamps even when every cell is identical.
+    default_content = workbook()
+
     def upload(endpoint, chapter_id=chapter, token='', content=None):
         return teacher.post('/question-bank/' + endpoint, data={
             'csrf': csrf, 'chapter_id': chapter_id, 'preview_token': token,
-            'file': (io.BytesIO(workbook() if content is None else content), 'bank.xlsx'),
+            'file': (io.BytesIO(default_content if content is None else content), 'bank.xlsx'),
         })
     return app, teacher, page, chapter, upload
 
