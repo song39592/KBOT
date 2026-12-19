@@ -63,6 +63,16 @@ def focus_for(chunks: list[dict], phrase: str = "") -> FocusFact:
 
 
 class ShortAnswerGenerationTests(unittest.TestCase):
+    def assert_single_source_rubric(self, quiz, citations, source):
+        # Multiple rubric points from the same chunk share a single citation.
+        self.assertEqual(len(citations), 1)
+        ref = citations[0]
+        self.assertEqual(ref["reference_id"], 1)
+        for key in ("source_file", "page", "chunk_id"):
+            self.assertEqual(ref[key], source[key])
+        for point in quiz["key_points"]:
+            self.assertIn(point, ref["excerpt"])
+
     def test_page_19_question_names_definition_and_three_lbs_types(self):
         chunks = page_chunks(19)
         focus = focus_for(chunks, "location-based service")
@@ -76,7 +86,7 @@ class ShortAnswerGenerationTests(unittest.TestCase):
         self.assertIn("Push", quiz["question"])
         self.assertIn("Tracking", quiz["question"])
         self.assertNotIn("points about LBS", quiz["question"])
-        self.assertEqual(len(citations), 4)
+        self.assert_single_source_rubric(quiz, citations, focus.chunk)
         validate_grounding(quiz, chunks, [], focus)
 
     def test_long_application_list_is_not_arbitrarily_cut_to_four(self):
@@ -136,7 +146,7 @@ class ShortAnswerGenerationTests(unittest.TestCase):
         self.assertIn("Precession", quiz["question"])
         self.assertNotIn("four principles", quiz["question"].casefold())
         self.assertNotIn("Applications:", quiz["reference"])
-        self.assertEqual(len(citations), 3)
+        self.assert_single_source_rubric(quiz, citations, focus.chunk)
         validate_grounding(quiz, chunks, [], focus)
 
 
