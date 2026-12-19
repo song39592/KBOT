@@ -165,9 +165,22 @@ def test_routes_registration_login_sequential_flow_notes_and_teacher_offline(kno
     assert client.get("/history").status_code == 200
     assert len(set(pages)) > 1
 
-    assert client.post("/logout").status_code == 200
+    # The student frontend posts JSON and handles the redirect in JavaScript.
+    logout = client.post("/logout", json={})
+    assert logout.status_code == 200
+    assert logout.get_json() == {"ok": True, "redirect": "/login"}
+    with client.session_transaction() as session:
+        assert "student_username" not in session and "student_user_id" not in session
+
     login = client.post("/login", json={"username": "student_test", "password": "secure123"})
     assert login.status_code == 200
+
+    # A regular form submission redirects to the same page without a JSON body.
+    redirect = client.post("/logout")
+    assert redirect.status_code == 302
+    assert redirect.headers["Location"] == "/login"
+    with client.session_transaction() as session:
+        assert "student_username" not in session and "student_user_id" not in session
 
 
 def test_unmatched_first_topic_falls_back_and_stale_unvalidated_topic_is_repaired(knowledge_server, real_pdf, tmp_path):
