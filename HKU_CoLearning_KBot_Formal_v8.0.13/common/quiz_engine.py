@@ -893,6 +893,10 @@ def _mcq_option_quality(option: object) -> bool:
     text = clean_text(option).strip("•–- ")
     if not text or len(text) > 320 or text.endswith((":", "?")) or not _readable_lecture_text(text):
         return False
+    # Slide bullets can bypass the PDF fact filter when used as distractors.
+    # Reject a split log operator with an operand, preserving intact log(x).
+    if has_slide_artifact(text) or re.search(r"\bl\s+o\s+g\b(?=\s*[\w(])", text, re.I):
+        return False
     if any(re.search(pattern, text.casefold()) for pattern in _BAD_FRAGMENT_PATTERNS):
         return False
     if not _balanced_delimiters(text) or not _balanced_quotes(text):
@@ -939,6 +943,17 @@ def _explanation_supports_option(explanation: object, option: object) -> bool:
         ):
             return True
     return False
+
+
+def _mcq_option_matches_focus(option: str, explanation: str, focus: FocusFact) -> bool:
+    """Use the same grounding rule for candidate selection and final validation."""
+    answer = clean_text(option).casefold()
+    fact = clean_text(focus.text).casefold()
+    return (
+        answer in fact or fact in answer
+        or jaccard(option, focus.text) >= 0.28
+        or (answer in explanation.casefold() and jaccard(explanation, focus.text) >= 0.28)
+    )
 
 
 def validate_grounding(
@@ -1022,13 +1037,7 @@ def validate_grounding(
             raise QuizValidationError("The MCQ explanation must add context rather than repeat the answer.")
         if not all(_explanation_supports_option(explanation, option) for option in correct_options):
             raise QuizValidationError("The MCQ explanation must cover every correct option.")
-        if focus and not any(
-            clean_text(option).casefold() in clean_text(focus.text).casefold()
-            or clean_text(focus.text).casefold() in clean_text(option).casefold()
-            or jaccard(option, focus.text) >= 0.28
-            or (clean_text(option).casefold() in explanation.casefold() and jaccard(explanation, focus.text) >= 0.28)
-            for option in correct_options
-        ):
+        if focus and not any(_mcq_option_matches_focus(option, explanation, focus) for option in correct_options):
             raise QuizValidationError("The MCQ correct options do not test the selected focus fact.")
     elif quiz_type == "fill_blank":
         answer = clean_text(quiz.get("answer"))
@@ -1373,6 +1382,9 @@ def _relation_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) ->
     if not _mcq_option_quality(answer):
         return None
     label = _display_label(chosen.get("label"))
+    explanation = f"{label}: {answer}"
+    if not _mcq_option_matches_focus(answer, explanation, focus):
+        return None
 
     distractors: list[str] = []
     # Sibling bullet details are strongest distractors because they are from the
@@ -1416,7 +1428,7 @@ def _relation_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) ->
         "question": question,
         "options": options,
         "correct_index": correct_index,
-        "explanation": f"{label}: {answer}",
+        "explanation": explanation,
     }
 
 
