@@ -113,6 +113,35 @@ def test_passed_cached_question_is_reused_without_another_model_call(app):
     assert verify.call_count == 1
 
 
+def test_previously_verified_slide_fragment_is_replaced_and_rechecked(app):
+    client = client_for(app)
+    item = generated()
+    result = VerificationResult("passed", {}, {"answer": "TRUE"})
+    # Simulate an older release that accepted a broken question. Keep its
+    # verification digest valid so only the content check prevents reuse.
+    from common.question_verification.protocol import quiz_digest
+
+    with patch("student_app.blueprints.exercise.pick_question", return_value=None), patch(
+        "student_app.blueprints.exercise._generate_with_recovery", return_value=(item, {}, True)
+    ), patch("student_app.blueprints.exercise._run_verification", return_value=result) as verify:
+        first = client.post("/api/exercise/generate", json={"quiz_type": "true_false"})
+        assert first.status_code == 200
+        with app.app_context():
+            record = db.session.get(QuizSession, "session1")
+            draft = json.loads(record.current_quiz_json)
+            draft["quiz"]["question"] = "■ " + item.quiz["question"]
+            record.current_quiz_json = json.dumps(draft)
+            row = db.session.get(QuestionVerificationRecord, draft["verification_record_id"])
+            row.quiz_digest = quiz_digest(draft["quiz"])
+            row.quiz_json = json.dumps(draft["quiz"])
+            db.session.commit()
+        second = client.post("/api/exercise/generate", json={"quiz_type": "true_false"})
+    assert second.status_code == 200
+    assert second.get_json()["quiz_id"] != first.get_json()["quiz_id"]
+    assert second.get_json()["quiz"]["question"] == item.quiz["question"]
+    assert verify.call_count == 2
+
+
 def test_legacy_draft_cannot_be_submitted_directly(app):
     client = client_for(app)
     with app.app_context():

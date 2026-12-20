@@ -264,12 +264,14 @@ def _text_blocks(text: str) -> list[ParsedBlock]:
     current_kind = ""
     start_indent = 0
     for indent, line in lines:
+        square_bullet = line.startswith(("■", "▪", "◼", "⬛"))
+        normalized = "• " + line[1:].lstrip() if square_bullet else line
         if not current:
-            current = [line]
-            current_kind = _block_kind(line)
+            current = [normalized]
+            current_kind = _block_kind(normalized)
             start_indent = indent
             continue
-        if _line_starts_new_block(
+        if square_bullet or _line_starts_new_block(
             current_lines=current,
             current_kind=current_kind,
             start_indent=start_indent,
@@ -278,8 +280,8 @@ def _text_blocks(text: str) -> list[ParsedBlock]:
         ):
             block_text = clean_text("\n".join(current))
             blocks.append(ParsedBlock(block_text, _block_kind(block_text)))
-            current = [line]
-            current_kind = _block_kind(line)
+            current = [normalized]
+            current_kind = _block_kind(normalized)
             start_indent = indent
         else:
             current.append(line)
@@ -305,6 +307,14 @@ def _table_row_blocks(table: Any) -> list[ParsedBlock]:
     for row in table[1:]:
         cells = [clean_text(cell).replace("\n", " ") if cell else "" for cell in row]
         if not any(cells):
+            continue
+        # If only the row-label column is named, its generic heading
+        # cannot describe the remaining cells. Use the actual row subject.
+        if header[0] and len(header_positions) == 1:
+            if cells[0]:
+                parts = [f"{cells[0]}: {cell}." for cell in cells[1:] if cell]
+                if parts:
+                    blocks.append(ParsedBlock(clean_text(" ".join(parts)), "table_row"))
             continue
         if header[0]:
             label = cells[0] or header[0] or "Table entry"

@@ -12,7 +12,10 @@ from knowledge_service.retrieval import fingerprint, jaccard, lexical_score, tok
 
 from .config import coze_quiz_types
 from .coze_transport import AgentKind, CozeAgentRouter, CozeTransportError
-from .quiz_parser import QuizValidationError, clean_text, normalize_quiz, option_identity
+from .quiz_parser import (
+    QuizValidationError, clean_text, has_slide_artifact, normalize_quiz,
+    option_identity, quiz_has_slide_artifact,
+)
 from .mcq_answers import correct_indices
 
 
@@ -120,7 +123,7 @@ def _usable_fact(value: object) -> bool:
     text = clean_text(value).strip("•–- ")
     words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", text)
     lowered = text.casefold()
-    if _is_meta_assessment(text):
+    if _is_meta_assessment(text) or has_slide_artifact(text):
         return False
     if any(0xE000 <= ord(char) <= 0xF8FF for char in text):
         return False
@@ -153,7 +156,7 @@ def _usable_definition(value: object) -> bool:
     text = clean_text(value).strip("•–- ")
     words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", text)
     lowered = text.casefold()
-    if _is_meta_assessment(text):
+    if _is_meta_assessment(text) or has_slide_artifact(text):
         return False
     if not (4 <= len(words) <= 45 and 15 <= len(text) <= 300):
         return False
@@ -944,6 +947,8 @@ def validate_grounding(
     term_candidates: list[dict[str, Any]],
     focus: FocusFact | None = None,
 ) -> None:
+    if quiz_has_slide_artifact(quiz):
+        raise QuizValidationError("Question contains an unreadable slide fragment.")
     context = _all_context(chunks)
     quiz_type = quiz["type"]
     if quiz_type == "mcq" and re.search(
@@ -1493,6 +1498,8 @@ def _fact_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) -> dic
     if not subject_match or not _mcq_statement(answer) or not _mcq_option_quality(answer):
         raise QuizUnavailableError("The selected notes do not contain a clear MCQ subject and fact.")
     subject = re.sub(r"^\d+\s+", "", subject_match.group(1)).strip()
+    if re.fullmatch(r"(?:hence,?\s+)?one", subject, re.I):
+        raise QuizUnavailableError("The selected fact does not identify an MCQ subject.")
     subject = _matching_term(subject) or subject
     subject_is_specific = bool(subject and _meaningful_term(subject, allow_lowercase=True))
     explanation = answer
