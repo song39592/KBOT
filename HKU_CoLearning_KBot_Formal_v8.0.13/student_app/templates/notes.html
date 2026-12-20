@@ -1,10 +1,16 @@
 {% extends 'base.html' %}
 {% block title %}Notes Question Answering · HKU Co-Learning KBot{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='notes_answer.css') }}?v=3">
+{% endblock %}
+{% macro icon(path) -%}
+<svg class="note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ path }}"/></svg>
+{%- endmacro %}
 {% block content %}
 <section class="page-heading">
   <span class="page-eyebrow">Notes Question Answering</span>
   <h1>Ask the uploaded course notes</h1>
-  <p>Course-note evidence is used when available. KBot may also use general knowledge to clarify incomplete notes, and it displays supporting pages when a course reference is used.</p>
+  <p>KBot shows course references first and labels any extra AI explanation. When enabled, Web Search automatically sends your question, the course answer and cited excerpts to Coze for a separate answer.</p>
 </section>
 
 <section class="quiz-card notes-card">
@@ -34,19 +40,68 @@
     <p class="message hidden" aria-live="polite"></p>
   </form>
 
-  <article id="notes-answer" class="notes-answer hidden">
-    <h2>Answer</h2>
-    <div class="answer-text"></div>
-    <details><summary>View course sources & highlighted excerpts</summary><div id="notes-citations" class="reference-list"></div></details>
-    <form id="notes-feedback">
-      <h3>Report a problem with this answer</h3>
-      <select name="category" aria-label="Problem type"><option value="incorrect">Incorrect answer</option><option value="incomplete">Incomplete answer</option><option value="citation">Incorrect citation</option><option value="other">Other</option></select>
+  <article id="notes-answer" class="notes-answer hidden" data-notes-url="{{ url_for('notes.notes_page') }}" tabindex="-1" aria-label="Notes answer">
+    <section id="notes-sources" aria-labelledby="notes-sources-title" hidden>
+      <header class="source-heading">
+        <h2>{{ icon('M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14') }}<span id="notes-sources-title"></span></h2>
+        <a href="#notes-explanation" id="notes-jump">Jump to answer {{ icon('M12 4v16m-6-6 6 6 6-6') }}</a>
+      </header>
+      <div id="notes-citations"></div>
+    </section>
+    <section id="notes-explanation" tabindex="-1" aria-labelledby="notes-answer-title">
+      <h2 id="notes-answer-title">Answer</h2>
+      <div class="answer-text"></div>
+    </section>
+    <div id="notes-coverage" hidden></div>
+    <section id="notes-web-result" aria-labelledby="notes-web-title" hidden>
+      <h2 id="notes-web-title">
+        {{ icon('M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0M2.5 12h19M12 2.5c-5 5-5 14 0 19 5-5 5-14 0-19') }}
+        <span>Web Search</span>
+      </h2>
+      <div class="web-content" aria-live="polite" aria-atomic="true"></div>
+    </section>
+    <div class="answer-tools">
+      <button type="button" aria-expanded="false" aria-controls="notes-coverage">
+        {{ icon('M5 4h14v16H5zM8 9l1 1 2-2m2 1h3m-8 6 1 1 2-2m2 1h3') }} Course coverage
+        {{ icon('M6 9l6 6 6-6') }}
+      </button>
+      <button type="button" aria-expanded="false" aria-controls="notes-feedback">
+        {{ icon('M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0') }} Report an issue
+        {{ icon('M6 9l6 6 6-6') }}
+      </button>
+    </div>
+    <form id="notes-feedback" hidden>
+      <label for="notes-category">Report a problem with this answer</label>
+      <select id="notes-category" name="category"><option value="incorrect">Incorrect answer</option><option value="incomplete">Incomplete answer</option><option value="citation">Incorrect citation</option><option value="other">Other</option></select>
       <textarea name="comment" aria-label="Describe the problem" minlength="3" maxlength="2000" required placeholder="Please explain what should be corrected."></textarea>
-      <button type="submit" class="btn-primary">Send feedback to teacher</button><p class="message" aria-live="polite"></p>
+      <button type="submit" class="btn-primary">Send feedback to teacher</button>
+      <p class="message hidden" aria-live="polite"></p>
     </form>
   </article>
+  <template id="notes-source-template">
+    <article class="note-source" tabindex="-1">
+      <header>
+        <span class="source-number"></span>
+        <div class="source-info">
+          <h3></h3>
+          <p class="source-filename"></p>
+        </div>
+        <a class="source-pdf" target="_blank" rel="noopener noreferrer">
+          <span></span>{{ icon('M7 17 18 6M7 6h11v11') }}
+        </a>
+        <span class="source-page" hidden></span>
+      </header>
+      <p class="source-excerpt"></p>
+      <footer>
+        <p class="formula-tip" hidden><span aria-hidden="true">f(x)</span>Formulas may display incorrectly. Check the original PDF.</p>
+        <a class="source-highlight" target="_blank" rel="noopener noreferrer">
+          {{ icon('m5 15 9-11 6 5-9 11-6-5Zm1 1-3 4h8') }}<span>View highlighted text</span>
+        </a>
+      </footer>
+    </article>
+  </template>
   {% if show_lab %}{% include "notes_lab.html" %}{% endif %}
 </section>
 {% endblock %}
-{% block scripts %}<script>setupNotes();</script>
+{% block scripts %}<script src="{{ url_for('static', filename='notes_answer.js') }}?v=3"></script>
 {% if show_lab %}<script src="{{ url_for('static', filename='notes_lab.js') }}?v={{ config.NOTES_LAB_BUILD }}"></script>{% endif %}{% endblock %}

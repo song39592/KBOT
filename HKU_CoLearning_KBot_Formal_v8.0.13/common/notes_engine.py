@@ -248,7 +248,7 @@ def bare_acronym(question):
 
 
 def clarify_term(term):
-    result = apply_evidence_policy({"sections": [], "evidence_status": "clarify", "clarification_question": f'I could not establish the intended meaning of "{term}" from the retrieved notes. Which subject or sentence does it appear in? Please keep the original spelling or confirm a correction. You may also choose web sources to look up possible meanings.'})
+    result = apply_evidence_policy({"sections": [], "evidence_status": "clarify", "clarification_question": f'I could not establish the intended meaning of "{term}" from the retrieved notes. Which subject or sentence does it appear in? Please keep the original spelling or confirm a correction.'})
     result.update(citations=[], answering_source="local_clarification", search_status="not_requested")
     return result
 
