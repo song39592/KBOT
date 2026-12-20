@@ -15,6 +15,7 @@ bp = Blueprint("auth", __name__)
 def _start(user: User) -> None:
     session.clear()
     session["student_username"] = user.username
+    session["student_user_id"] = user.id
     session["display_name"] = user.name or user.username
     session["quiz_session_id"] = uuid.uuid4().hex
 

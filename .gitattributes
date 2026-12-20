@@ -1,2 +1,5 @@
 *.safetensors filter=lfs diff=lfs merge=lfs -text
 *.bin filter=lfs diff=lfs merge=lfs -text
+# Preserve the upstream SHA-256 digests on Windows checkouts.
+HKU_CoLearning_KBot_Formal_v8.0.13/models/ms-marco-MiniLM-L-6-v2/*.json -text
+HKU_CoLearning_KBot_Formal_v8.0.13/models/ms-marco-MiniLM-L-6-v2/vocab.txt -text

@@ -1,0 +1,26 @@
+# Local credentials and deployment configuration
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Local dependencies and caches
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Runtime data and generated artifacts
+data/
+uploads/
+logs/
+*.log
+*.db
+*.sqlite
+*.sqlite3
+
+# Repository and editor metadata
+.git/
+.github/
+.vscode/

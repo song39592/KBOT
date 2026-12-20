@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF extraction · HKU Co-Learning KBot</title>
+<style>{% raw %}
+*{box-sizing:border-box}body{margin:0;background:#f3f6f7;color:#223541;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}main,header div{width:min(1120px,94%);margin:auto}header{background:#21343f;color:white;border-top:4px solid #00a887;padding:18px 0}header div,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}header a{color:#a3f0e0}h1{font-size:clamp(23px,4vw,31px);margin:23px 0 5px;overflow-wrap:anywhere}h2{font-size:18px;margin:0}p{margin:5px 0;color:#4c6373}button,select{background:#fff;border:1px solid #c7d4db;color:#14404c;padding:9px 12px;border-radius:7px;font:inherit;cursor:pointer}button:hover{border-color:#007a67}button:disabled{opacity:.5}#retry{background:#006e5e;color:white}#cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:18px}section,.card{background:white;border-radius:10px;border:1px solid #dce4e8;padding:18px;min-width:0}section{margin:16px 0 30px}.card b{font-size:28px;display:block;margin:3px 0;color:#096d61}small,.card{color:#51687a}#state{background:#e1f4ee;color:#036750;border-radius:6px;padding:5px 10px;font-weight:600}#error{color:#933e12}.scroll{overflow:auto}table{width:100%;text-align:left;border-collapse:collapse;margin-top:14px;font-size:14px}th,td{border-bottom:1px solid #e5ebef;padding:10px 9px;vertical-align:top}th{background:#f3f7f9}td:last-child{overflow-wrap:anywhere;min-width:170px}tr[data-state=retry],tr[data-state=held]{background:#fffbf0}details{margin-top:16px}summary{cursor:pointer;color:#007a67;font-weight:600}progress{width:100%;accent-color:#008874;height:10px}#head{margin:18px 0 8px}.row>div{display:flex;gap:8px;flex-wrap:wrap}@media(max-width:800px){#cards{grid-template-columns:1fr 1fr}.card,section{padding:12px}.card b{font-size:22px}}
+.status{display:block;font-size:12px;white-space:nowrap;color:#54706f}.reviewBtn{margin-top:5px;padding:3px 10px;font-size:13px}tr[data-state=local_only]{background:#f4f6f8}#notice{background:#e6f5ef;padding:11px 14px;border-left:3px solid #008874;margin:14px 0;border-radius:4px;color:#165943}
+dialog{width:min(730px,94vw);max-height:90vh;border:1px solid #becfd5;border-radius:14px;color:inherit;padding:22px;box-shadow:0 22px 70px #12273136}dialog::backdrop{background:#102b3d80}#cropBox{display:flex;justify-content:center;background:#fff;padding:14px;border:1px solid #dae4e8;border-radius:8px;margin:12px 0}#crop{max-width:100%;max-height:32vh;object-fit:contain}textarea{display:block;width:100%;font:14px/1.5 monospace;border-radius:6px;border:1px solid #b8cbd2;padding:10px;resize:vertical;margin:6px 0}#approve,#edit{background:#006e5e;color:white}#reviewError{color:#933e12}#reviewActions{margin-top:16px}
+{% endraw %}</style>
+</head>
+<body>
+<header><div><a href="{{ request.script_root }}/">← Teacher dashboard</a><b>PDF extraction report · V2.5.1</b></div></header>
+<main>
+<h1 id="name">Loading report…</h1>
+<p id="meta"></p>
+<div id="head" class="row"><span id="state" role="status">Checking</span>
+<div><button id="refresh">Refresh</button><button id="download" disabled>Download JSON</button><button id="recheck" hidden>Recheck locally · 0 tokens</button><button id="retry" hidden>Retry unfinished requests</button></div></div>
+<p id="error" role="alert"></p>
+<progress hidden id="progress"></progress>
+<div id="cards"></div>
+<section>
+<div class="row"><h2>Recognition by region</h2><select id="filter" aria-label="Region status">
+<option value="">All regions</option><option value="added">Added</option><option value="rechecked">Passed local recheck</option><option value="held">Held for review</option><option value="local_only">Local only</option><option value="retry">Retry pending</option><option value="filtered">Filtered</option><option value="queued">Queued</option><option value="existing">Already indexed</option></select></div>
+<p id="summary"></p>
+<p id="notice" hidden></p>
+<p>Review is optional. Held and local-only regions keep the original PDF text. Recognition rate measures readable replies before local checks, including cached results.</p>
+<div class="scroll"><table><thead><tr><th>Region</th><th>Page</th><th>Type</th><th>Batch</th><th>Status</th><th>Evidence or reason</th></tr></thead><tbody id="items"></tbody></table></div>
+<details><summary>Request history</summary><div class="scroll"><table><thead><tr><th>Batch</th><th>Pages</th><th>Layout</th><th>Source</th><th>New tokens</th><th>Outcome</th></tr></thead><tbody id="batches"></tbody></table></div></details>
+</section>
+</main>
+<dialog id="reviewBox" aria-labelledby="reviewTitle">
+ <div class="row"><h2 id="reviewTitle"></h2><button id="closeReview">Close</button></div>
+ <p id="reviewReason"></p>
+ <div id="cropBox"><img id="crop" alt="Original PDF region"></div>
+ <label for="candidate">Transcription · check against the image before adding</label>
+ <textarea id="candidate" rows="4" maxlength="800" spellcheck="false"></textarea>
+ <small>Use one line. Saving adds a separate excerpt on this page. No Coze request is made.</small>
+ <p role="alert" id="reviewError"></p>
+ <div id="reviewActions" class="row"><button id="ignore">Ignore · keep original</button><button id="approve">Approve and add</button><button id="edit" hidden>Save correction and add</button></div>
+</dialog>
+<script>
+const docId={{ document_id|tojson }}, el=k=>document.getElementById(k);
+let timer,report;
+const labels={complete:"Complete",queued:"Queued",running:"Recognizing regions",partial:"Local content ready · some requests failed",disabled:"Local extraction only · PDF bot disabled",no_targets:"Local extraction complete · no eligible regions",failed:"Local content ready · fallback interrupted",interrupted:"Interrupted · check receipts before retrying",held:"Held for review",retry:"Retry pending",added:"Added",existing:"Already indexed",filtered:"Filtered",validated:"Validated"};
+labels.local_only="Local only";
+const reasons={unsafe_or_incomplete:"Unsupported formula layout or syntax",glyph_mismatch:"Symbols differ from the PDF",numeric_conflict:"Local readings disagree",unverified_text:"Text could not be verified",symbol_order:"Symbol order differs",fraction_mismatch:"Fraction layout could not be verified",truncated_expression:"Incomplete expression",teacher_skipped:"Skipped by teacher",unreadable:"Unreadable",uncertain:"No confident reading",whitespace:"Whitespace verified",pdf_geometry:"Layout verified",manual:"Teacher checked"};
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function row(id,cells,state){const tr=document.createElement('tr');tr.dataset.state=state||'';for(const v of cells)tr.append(node('td',v));el(id).append(tr)}
+function filter(){
+ el('items').replaceChildren();
+ if(!report)return;
+ report.items.forEach((r,i)=>{
+  const selected=el('filter').value;
+  if(selected==='rechecked'?!['whitespace','pdf_geometry'].includes(r.check):selected&&r.state!==selected)return;
+  const source=r.alias===undefined?'':' · reused #'+(1+r.alias);
+  row('items',[i+1,r.page,r.kind,r.batch||'—',labels[r.state]||r.state,(r.value||reasons[r.detail]||r.detail||r.reason)+source],r.state);
+  const cell=el('items').lastChild.children[4];
+  if(reasons[r.check]){const badge=node('small',reasons[r.check]);badge.className='status';cell.append(badge)}
+  if(r.state==='held'&&['complete','partial'].includes(report.state)){
+   const b=node('button','Review');b.className='reviewBtn';b.onclick=()=>openReview(i+1,r);cell.append(document.createElement('br'),b);
+  }
+ });
+ if(!el('items').children.length)row('items',['—','—','—','—','—','No matching regions.']);
+}
+function render(r){
+ report=r;
+ el('name').textContent=r.filename;
+ el('meta').textContent=r.pages+(r.pages===1?' page · ':' pages · ')+r.chunks+(r.chunks===1?' indexed chunk':' indexed chunks')+' · Updated '+new Date(r.updated*1000).toLocaleString();
+ el('state').textContent=labels[r.state]||r.state;
+ el('retry').hidden=!['failed','partial','interrupted'].includes(r.state);
+ el('recheck').hidden=!r.legacy_held||!['complete','partial'].includes(r.state);
+ el('error').textContent=r.error||'';
+ el('download').disabled=false;
+ const busy=['running','queued'].includes(r.state);
+ el('progress').hidden=!busy;el('progress').max=r.regions||1;el('progress').value=r.regions-r.queued;
+ el('cards').replaceChildren();
+ for(const [title,value,hint] of [
+  ['Coze chat calls',r.calls,r.completed+' complete · '+r.cached+' cached batches'],
+  ['New tokens',r.tokens.toLocaleString(),r.missing_usage?r.missing_usage+' chats without usage data':r.input_tokens+' input · '+r.output_tokens+' output'],
+  ['Recognition rate',r.success_rate===null?'—':r.success_rate+'%',r.recognized+' of '+r.attempted+' unique regions'],
+  ['Added chunks','+'+r.added,r.validated+' validated · '+r.existing+' already present']]){
+  const c=document.createElement('div');c.className='card';c.append(node('span',title),node('b',value),node('small',hint));el('cards').append(c);
+ }
+ el('summary').textContent=r.regions+' regions · '+r.duplicates+' duplicates · '+r.filtered+' filtered · '+r.held+' held · '+(r.local_only||0)+' local only · '+r.retry+' pending retry';
+ el('notice').hidden=!(r.rechecked||r.local_only||r.reviewed);
+ el('notice').textContent=(r.rechecked||0)+' passed a local recheck · '+(r.local_only||0)+' kept original content only · '+(r.reviewed||0)+' teacher decisions';
+ filter();el('batches').replaceChildren();
+ for(const b of r.batches)row('batches',[b.number,b.pages.join(', '),b.layout,b.cached?'Cache':'API',b.cached?0:b.usage.token_count??'—',b.error||b.stage]);
+ if(busy)timer=setTimeout(()=>refresh(false),3000);
+}
+async function refresh(retry){
+ clearTimeout(timer);el('refresh').disabled=el('retry').disabled=true;
+ try{
+  const response=await fetch({{ request.script_root|tojson }}+'/knowledge/extraction/'+docId+(retry?'/retry':''),retry?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({retry:true})}:{cache:'no-store'});
+  const data=await response.json();
+  if(!data.ok)throw Error(data.error);
+  render(data.report);
+ }catch(e){el('error').textContent=e.message;if(!report){el('name').textContent='PDF extraction';el('state').textContent='Report unavailable'}}
+ finally{el('refresh').disabled=el('retry').disabled=false}
+}
+el('download').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));a.download='extraction-'+docId+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)};
+let activeRegion=0,original='',snapshot;
+async function review(action,region,updated){
+ const res=await fetch({{ request.script_root|tojson }}+'/knowledge/extraction/'+docId+'/review',{
+  method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({action,region,updated,value:action==='edit'?el('candidate').value.trim():undefined})
+ });
+ const data=await res.json();
+ if(!data.ok)throw Error(data.error||'Review is unavailable.');
+ return data;
+}
+function lockReview(busy){
+ for(const id of ['approve','edit','ignore','candidate'])el(id).disabled=busy;
+}
+async function openReview(region,r){
+ activeRegion=region;snapshot=report.updated;original=r.candidate||'';
+ el('reviewTitle').textContent='Region '+region+' · Page '+r.page;
+ el('reviewReason').textContent=(reasons[r.detail]||r.detail||'Check transcription')+(r.cache_missing?' · Cached reply unavailable':'');
+ el('crop').removeAttribute('src');el('candidate').value=original;el('candidate').oninput();
+ el('reviewError').textContent='Loading original…';lockReview(true);el('reviewBox').showModal();
+ try{
+  const data=await review('preview',region,snapshot);
+  if(activeRegion!==region)return;
+  el('crop').src='data:image/png;base64,'+data.png;
+  await el('crop').decode();
+  if(activeRegion===region){lockReview(false);el('reviewError').textContent=''}
+ }catch(e){if(activeRegion===region)el('reviewError').textContent=e.message}
+}
+el('candidate').oninput=()=>{
+ const changed=!original||el('candidate').value!==original;
+ el('approve').hidden=changed;el('edit').hidden=!changed;
+};
+el('closeReview').onclick=()=>el('reviewBox').close();
+el('reviewBox').onclose=()=>{activeRegion=0};
+for(const action of ['approve','edit','ignore'])el(action).onclick=async()=>{
+ if(!activeRegion)return;
+ lockReview(true);
+ try{const data=await review(action,activeRegion,snapshot);el('reviewBox').close();render(data.report)}
+ catch(e){el('reviewError').textContent=e.message;lockReview(false)}
+};
+el('recheck').onclick=async()=>{
+ const button=el('recheck');button.disabled=true;button.textContent='Checking saved replies…';
+ try{
+  const data=await review('recheck',null,report.updated);render(data.report);
+  if(data.report.legacy_held)el('error').textContent='Some receipts are unavailable. Original content was kept.';
+ }catch(e){el('error').textContent=e.message}
+ finally{button.disabled=false;button.textContent='Recheck locally · 0 tokens'}
+};
+el('filter').onchange=filter;
+el('refresh').onclick=()=>refresh(false);
+el('retry').onclick=()=>{if(confirm('Retry unfinished regions? Requests that timed out may already have been billed. Successful batches are kept.'))refresh(true)};
+refresh(false);
+</script>
+</body></html>

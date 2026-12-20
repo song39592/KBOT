@@ -51,8 +51,12 @@ def create_app(overrides: dict | None = None, enabled_modules: set[str] | None =
         "SESSION_COOKIE_SAMESITE": env("SESSION_COOKIE_SAMESITE", "Lax"),
         "SESSION_COOKIE_SECURE": env_bool("SESSION_COOKIE_SECURE", env("KBOT_ENV", "development").casefold() == "production"),
         "TESTING": False,
+        "NOTES_LAB_USER_IDS": env("NOTES_LAB_USER_IDS"),
+        "NOTES_STRATEGY": (env("KBOT_NOTES_STRATEGY") or "V10").upper(),
     }
     app.config.update(apply_overrides(config, overrides))
+    from common.question_verification import init_app as init_verification
+    init_verification(app)
     db.init_app(app)
     modules = enabled_modules if enabled_modules is not None else {item.strip() for item in env("STUDENT_MODULES", "exercise,notes,history").split(",") if item.strip()}
     app.config["ENABLED_STUDENT_MODULES"] = modules
@@ -68,6 +72,10 @@ def create_app(overrides: dict | None = None, enabled_modules: set[str] | None =
     with app.app_context():
         db.create_all()
         ensure_legacy_schema(db)
+
+    if "notes" in modules and app.config["NOTES_LAB_USER_IDS"]:
+        from student_app.notes_lab import install_server
+        install_server(app)
 
     @app.get("/health")
     def health():

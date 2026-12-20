@@ -1,0 +1,6 @@
+# Local BGE and MiniLM inference for V10 and the V9 fallback.
+# Install alongside requirements.txt. Run git lfs pull before building the image.
+sentence-transformers>=3.4,<4
+transformers>=4.48,<4.52
+torch>=2.6,<2.10
+numpy>=1.26,<2.4

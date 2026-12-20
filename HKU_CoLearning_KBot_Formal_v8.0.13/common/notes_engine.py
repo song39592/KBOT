@@ -3,11 +3,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from knowledge_service.retrieval import lexical_score
+from knowledge_service.retrieval import lexical_score, tokens
 
 from .coze_transport import AgentKind, CozeAgentRouter, CozeTransportError
 from .json_recovery import coerce_bool, parse_json_like
 from .quiz_parser import clean_text
+from .notes_evidence import missing_compounds, select_passages, words
 
 
 NOT_FOUND = "I could not find this information in the uploaded course notes."
@@ -95,7 +96,122 @@ def normalize_notes(raw: object, references: list[dict[str, Any]]) -> dict[str, 
     return {"answer": answer, "used_reference_ids": used, "insufficient_information": insufficient}
 
 
-def local_notes_answer(question: str, references: list[dict[str, Any]]) -> dict[str, Any]:
+def complementary_definitions(question: str, references: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    query_terms = set(tokens(question))
+    best: dict[str, tuple[float, str, int]] = {}
+    for reference in references:
+        previous = ""
+        for sentence in re.split(r"(?<=[.!?])\s+|[\n•◼\uf06e]+", reference["excerpt"]):
+            sentence = sentence.strip()
+            if len(sentence) < 2:
+                continue
+            # PDF extraction can leave a formula subscript before a sentence.
+            sentence = re.sub(r"^[a-z]\s+(?=This\b|That\b|These\b|Those\b)", "", sentence)
+            subject = re.match(
+                r"^(?:[A-Z][A-Z0-9-]*[.)]\s+)?(?:an?\s+|the\s+)?"
+                r"([\w][\w -]{0,60}?)\s+(?:is defined as|means?|refers to|states|represents)\s+",
+                sentence, re.I,
+            )
+            label = re.search(
+                r"\b(?:is|are)\s+(?:called\s+)?(?:the\s+)?([\w][\w -]{0,50})[.!?]?$",
+                sentence, re.I,
+            )
+            evidence = sentence
+            if previous and re.match(r"^(?:this|that|these|those)\b", sentence, re.I):
+                evidence = f"{previous} {sentence}"
+            for match in (subject, label):
+                if not match or len(sentence) < 25:
+                    continue
+                # A definition covers the named concept, not every word in its explanation.
+                name_terms = set(tokens(match[1]))
+                concepts = query_terms & name_terms
+                if len(concepts) != 1 or len(name_terms - query_terms) > 1:
+                    continue
+                concept = next(iter(concepts))
+                score = lexical_score(question, evidence)
+                if concept not in best or score > best[concept][0]:
+                    best[concept] = (score, evidence, reference["reference_id"])
+            previous = sentence
+    if len(best) < 2:
+        return []
+    ranked = sorted(set(best.values()), key=lambda item: (-item[0], item[2], item[1]))
+    return [(text, ref_id) for _, text, ref_id in ranked[:3]] if len(ranked) > 1 else []
+
+
+def select_local_evidence(question, candidates, references, trace=None):
+    """Prune V1's three finalists without promoting lower-ranked sentences."""
+    finalists = candidates[:3]
+    best = finalists[0][0]
+    query = set(tokens(question))
+    pages = {r["reference_id"]: (r.get("document_id"), r.get("page") or r["reference_id"])
+             for r in references}
+    ranks = {r["reference_id"]: i for i, r in enumerate(references, 1)}
+    # Two strong chunks may describe different parts already named by a broad overview.
+    split_support = False
+    if len(finalists) == 3 and all(ranks[r] <= 3 and s >= 0.60 * best for s, _, r in finalists[1:]):
+        left, right = (query.intersection(tokens(item[1])) for item in finalists[1:])
+        split_support = bool(left - right and right - left)
+    selected, seen, covered, decisions = [], set(), set(), []
+    for score, sentence, ref in finalists:
+        key = " ".join(sentence.casefold().split())
+        terms = query.intersection(tokens(sentence))
+        ratio = score / best
+        keep = True
+        if key in seen:
+            reason, keep = "Duplicate", False
+        elif not selected:
+            reason = "Highest sentence score"
+        elif any(pages[ref] == pages[s[2]] for s in selected):
+            reason = "Same page context"
+        elif score < 0.18:
+            reason, keep = "Weak additional page", False
+        elif ratio >= 0.85:
+            reason = "Close sentence score"
+        elif ratio >= 0.60 and terms - covered:
+            reason = "Adds query terms"
+        elif split_support:
+            reason = "Distinct supporting terms"
+        elif ratio >= 0.45 and ranks[ref] <= 2 and (terms - covered or ":" in sentence[:40]):
+            reason = "High-ranked complementary chunk"
+        else:
+            reason, keep = "Insufficient additional support", False
+        if keep:
+            selected.append((score, sentence, ref))
+            seen.add(key)
+            covered.update(terms)
+        if trace is not None:
+            decisions.append(dict(ref=ref, score=score, text=sentence, kept=keep, reason=reason))
+    if trace is not None:
+        trace.update(method="V2 dynamic evidence", decisions=decisions)
+    return selected
+
+
+def local_notes_answer(question: str, references: list[dict[str, Any]], *, trace=None, topic_by_ref=None,
+                       reranker=None) -> dict[str, Any]:
+    passages = select_passages(question, references, trace, topic_by_ref=topic_by_ref, reranker=reranker)
+    missing = missing_compounds(question, passages) if passages else []
+    return {
+        "missing_information": ("The selected excerpts do not establish " + ", ".join(missing) + "."
+                                if missing else ""),
+        "answer": "\n\n".join(p.text for p in passages) or NOT_FOUND,
+        "used_reference_ids": list(dict.fromkeys(p.ref for p in passages)),
+        "insufficient_information": not passages,
+    }
+
+
+def local_notes_answer_v2(question, references, *, trace=None):
+    """Frozen V2 control for offline comparisons."""
+    definitions = complementary_definitions(question, references)
+    if trace is not None:
+        trace["method"] = "Complementary definitions" if definitions else "Sentence ranking"
+        trace["sentences"] = [{"ref": ref, "text": sentence, "score": lexical_score(question, sentence)}
+                              for sentence, ref in definitions]
+    if definitions:
+        return {
+            "answer": " ".join(dict.fromkeys(text for text, _ in definitions)),
+            "used_reference_ids": list(dict.fromkeys(ref_id for _, ref_id in definitions)),
+            "insufficient_information": False,
+        }
     candidates: list[tuple[float, str, int]] = []
     for reference in references:
         for sentence in re.split(r"(?<=[.!?])\s+|\n+", reference["excerpt"]):
@@ -106,7 +222,10 @@ def local_notes_answer(question: str, references: list[dict[str, Any]]) -> dict[
     candidates.sort(reverse=True)
     if not candidates or candidates[0][0] < 0.18:
         return {"answer": NOT_FOUND, "used_reference_ids": [], "insufficient_information": True}
-    chosen = candidates[:3]
+    chosen = select_local_evidence(question, candidates, references, trace)
+    if trace is not None:
+        trace["sentences"] = [{"ref": ref, "text": sentence, "score": score}
+                              for score, sentence, ref in chosen]
     answer_parts: list[str] = []
     used: list[int] = []
     for _, sentence, reference_id in chosen:
@@ -134,20 +253,34 @@ def clarify_term(term):
     return result
 
 
-def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentRouter, user_id: str) -> dict[str, Any]:
-    if re.fullmatch(r"(?:why|how|explain|explain (?:it|this|that)|what (?:is|does) (?:it|this|that)(?: mean)?)\W*", question.strip(), re.I):
+def comparison_clarification():
+    result = apply_evidence_policy({
+        "sections": [], "evidence_status": "clarify",
+        "clarification_question": "Which concepts would you like to compare? Please name them.",
+    })
+    result.update(citations=[], answering_source="local_clarification")
+    return result
+
+
+def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentRouter, user_id: str, *, trace=None,
+                 local_context=False, needs_context=False, reranker=None, verified=None) -> dict[str, Any]:
+    if verified is not None and (local_context or not verified["citations"]):
+        return verified
+    if needs_context and not words(question) and re.search(r"\b(?:compare|different|difference|contrast|differ)\b", question, re.I):
+        return comparison_clarification()
+    if needs_context or re.fullmatch(r"(?:why|how|explain|explain (?:it|this|that)|what (?:is|does) (?:it|this|that)(?: mean)?)\W*", question.strip(), re.I):
         result = apply_evidence_policy({"sections": [], "evidence_status": "clarify", "clarification_question": "Which concept or statement do you mean? Please name it or paste the relevant sentence."})
         result.update(citations=[], answering_source="local_clarification")
         return result
     term = bare_acronym(question)
     common_network_terms = {"DNS", "DNSSEC", "HTTP", "HTTPS", "TCP", "UDP", "IP", "IPV4", "IPV6", "URL", "HTML", "DHCP", "TLS", "SSL"}
-    if term and term.upper() not in common_network_terms and not getattr(router, "web_search", False):
+    if verified is None and term and term.upper() not in common_network_terms:
         if not any(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", str(c.get("text", "")), re.I) for c in chunks):
             return clarify_term(term)
-    references = references_from_chunks(chunks)
+    references = verified["citations"] if verified is not None else references_from_chunks(chunks)
     result = None
     source = "local_fallback"
-    if router.config(AgentKind.NOTES).configured:
+    if not local_context and router.config(AgentKind.NOTES).configured:
         try:
             response = router.request(AgentKind.NOTES, notes_prompt(question, references), user_id)
             result = normalize_notes(response.content, references)
@@ -157,17 +290,27 @@ def answer_notes(question: str, chunks: list[dict[str, Any]], router: CozeAgentR
                 answer_text = " ".join(section["text"] for section in result["sections"])
                 alternatives = re.findall(r"\b[A-Z][A-Z0-9-]{1,11}\b", answer_text)
                 if not re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", answer_text, re.I) and any(t != term.upper() and sorted(t) == sorted(term.upper()) for t in alternatives):
-                    return clarify_term(term)
-            allowed_web = {item['id']: item for item in getattr(response, 'web_sources', [])}
-            for section in result['sections']:
-                section['web_sources'] = [allowed_web[i] for i in dict.fromkeys(section.get('web_reference_ids', [])) if i in allowed_web] if section['kind']=='outside_course' else []
-            result['web_results'] = list(allowed_web.values())
-            result['search_status'] = getattr(response, 'search_status', 'not_enabled')
+                    return verified if verified is not None else clarify_term(term)
             source = getattr(router, "source", "coze_notes_agent")
         except (CozeTransportError, ValueError):
             result = None
+    if verified is not None:
+        # Keep original (possibly non-contiguous) reference IDs for links,
+        # history and highlighting. Never let generation drop a verified page.
+        if result is None:
+            return verified
+        result = apply_evidence_policy(result)
+        if set(result["used_reference_ids"]) != {r["reference_id"] for r in references}:
+            return verified
+        result.update(citations=references, answering_source=source)
+        return result
+    if result is None and not words(question) and re.search(
+            r"\b(?:compare|different|difference|contrast|differ)\b", question, re.I):
+        return comparison_clarification()
     if result is None:
-        result = local_notes_answer(question, references)
+        topic_by_ref = {i: chunk["topic_terms"] for i, chunk in enumerate(chunks, 1) if chunk.get("topic_terms")}
+        result = local_notes_answer(question, references, trace=trace, topic_by_ref=topic_by_ref,
+                                    reranker=reranker)
     if "sections" not in result:
         result["sections"] = [] if result["insufficient_information"] else [{"kind": "course", "text": result["answer"], "reference_ids": result["used_reference_ids"]}]
     result = apply_evidence_policy(result)

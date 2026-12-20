@@ -45,10 +45,14 @@ def workflow(knowledge_server, real_pdf, tmp_path):
     chapter = re.search(r'<option value="([^"]+)"[^>]*>Chapter 3', page.text).group(1)
     with teacher.session_transaction() as state:
         csrf = state['bank_csrf']
+    # Confirmation verifies the exact previewed bytes. Re-saving an XLSX can
+    # change its timestamps even when every cell is identical.
+    default_content = workbook()
+
     def upload(endpoint, chapter_id=chapter, token='', content=None):
         return teacher.post('/question-bank/' + endpoint, data={
             'csrf': csrf, 'chapter_id': chapter_id, 'preview_token': token,
-            'file': (io.BytesIO(workbook() if content is None else content), 'bank.xlsx'),
+            'file': (io.BytesIO(default_content if content is None else content), 'bank.xlsx'),
         })
     return app, teacher, page, chapter, upload
 
@@ -62,7 +66,7 @@ def test_dropdown_import_stores_selected_chapter_id(workflow):
     assert 'Preview · Chapter 3: Enabling Technologies' in preview.text
     token = re.search('name="preview_token" value="([^"]+)"', preview.text).group(1)
     confirmed = upload('confirm', token=token)
-    assert confirmed.status_code == 200
+    assert confirmed.status_code == 200, confirmed.get_data(as_text=True)
     with app.app_context():
         assert {q.course for q in BankQuestion.query.all()} == {chapter}
     listed = teacher.get(confirmed.json['redirect'])

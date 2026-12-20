@@ -14,7 +14,7 @@ from common.question_bank import HEADERS, parse_workbook, pick_question, quiz_fr
 from common.grading_engine import grade_objective
 from common.feedback_builder import build_record_review, build_review_payload, build_detailed_feedback
 from common.models import BankQuestion, BankQuestionDetails, StudentQARecord, User, db
-from common.quiz_engine import FocusFact, QuizUnavailableError, QuizValidationError, _matching_term, local_quiz, validate_grounding
+from common.quiz_engine import FocusFact, QuizUnavailableError, QuizValidationError, _matching_term, _shuffle_options, local_quiz, validate_grounding
 from common.quiz_parser import normalize_quiz
 from student_app.app import create_app as student_app
 from teacher_app.app import create_app as teacher_app
@@ -231,6 +231,151 @@ def test_agent_multiple_correct_indices_are_normalised_and_grounded():
         validate_grounding(quiz, [chunk], [])
 
 
+def test_grounding_rejects_multi_answer_key_without_select_all_instruction():
+    note = 'HTTP transfers web content. HTTPS transfers encrypted web content.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which statements describe web content transfer?',
+        'options': ['HTTP transfers web content.', 'HTTPS transfers encrypted web content.',
+                    'SMTP sends web content.', 'DNS transfers encrypted web content.'],
+        'correct_indices': [0, 1],
+        'explanation': note,
+    }
+
+    with pytest.raises(QuizValidationError, match='Select all'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_grounding_rejects_single_answer_key_with_select_all_instruction():
+    note = 'HTTP transfers web content.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which statement describes web content transfer? Select all correct answers.',
+        'options': ['HTTP transfers web content.', 'SMTP transfers web content.',
+                    'DNS transfers web content.', 'SSH transfers web content.'],
+        'correct_indices': [0],
+        'explanation': note,
+    }
+
+    with pytest.raises(QuizValidationError, match='single-answer'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_grounding_rejects_mcq_without_an_explanation():
+    note = 'HTTP transfers web content.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which statement describes web content transfer?',
+        'options': ['HTTP transfers web content.', 'SMTP transfers web content.',
+                    'DNS transfers web content.', 'SSH transfers web content.'],
+        'correct_indices': [0],
+        'explanation': '',
+    }
+
+    with pytest.raises(QuizValidationError, match='explanation'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_grounding_rejects_mcq_explanation_that_omits_a_correct_option():
+    note = 'HTTP transfers web content. HTTPS transfers encrypted web content.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which statements describe web content transfer? Select all correct answers.',
+        'options': ['HTTP transfers web content.', 'HTTPS transfers encrypted web content.',
+                    'SMTP sends web content.', 'DNS transfers encrypted web content.'],
+        'correct_indices': [0, 1],
+        'explanation': 'HTTP transfers web content.',
+    }
+
+    with pytest.raises(QuizValidationError, match='every correct option'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_grounding_does_not_confuse_http_with_https_in_explanation():
+    note = 'HTTP is an application protocol. HTTPS is an encrypted application protocol.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which protocols are application protocols? Select all correct answers.',
+        'options': ['HTTP', 'HTTPS', 'SMTP relay', 'DNS resolver'],
+        'correct_indices': [0, 1],
+        'explanation': 'HTTPS is an encrypted application protocol.',
+    }
+
+    with pytest.raises(QuizValidationError, match='every correct option'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_grounding_rejects_explanation_that_calls_keyed_option_incorrect():
+    note = 'HTTP is an application protocol. DNS resolves domain names.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which option is an application protocol?',
+        'options': ['HTTP', 'DNS resolver', 'IP address', 'MAC address'],
+        'correct_indices': [0],
+        'explanation': 'HTTP is incorrect. DNS is the right answer.',
+    }
+
+    with pytest.raises(QuizValidationError, match='every correct option'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_grounding_rejects_explicit_answer_count_that_disagrees_with_key():
+    note = 'HTTP transfers web content.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Select two answers. Which protocol transfers web content?',
+        'options': ['HTTP transfers web content.', 'SMTP transfers email.',
+                    'DNS resolves names.', 'SSH provides remote access.'],
+        'correct_indices': [0],
+        'explanation': note,
+    }
+
+    with pytest.raises(QuizValidationError, match='answer instruction'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_grounding_rejects_incidental_select_all_wording_for_multi_answer_key():
+    note = 'HTTP transfers web content. HTTPS transfers encrypted web content.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Do clients select all protocols when transferring web content?',
+        'options': ['HTTP transfers web content.', 'HTTPS transfers encrypted web content.',
+                    'SMTP sends web content.', 'DNS transfers encrypted web content.'],
+        'correct_indices': [0, 1],
+        'explanation': note,
+    }
+
+    with pytest.raises(QuizValidationError, match='learner-facing answer instruction'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_grounding_rejects_normalized_duplicate_options_from_any_generation_path():
+    note = 'Transfers digital content between connected devices.'
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which statement describes the transfer function?',
+        'options': ['Transfers digital content between connected devices',
+                    'Transfers digital content between connected devices!',
+                    'Stores content on one device.', 'Deletes content from a device.'],
+        'correct_indices': [0],
+        'explanation': note,
+    }
+
+    with pytest.raises(QuizValidationError, match='distinct options'):
+        validate_grounding(quiz, [{'text': note}], [], FocusFact(note, 'f1', {'text': note}))
+
+
+def test_local_option_selection_rejects_normalized_duplicates():
+    with pytest.raises(QuizUnavailableError):
+        _shuffle_options(
+            ['Transfers digital content between connected devices',
+             'Transfers digital content between connected devices!',
+             'Stores content on one device.', 'Deletes content from a device.'],
+            'Transfers digital content between connected devices',
+            'duplicate-options',
+        )
+
+
 def test_document_recall_mcq_and_matching_fragments_are_rejected():
     with pytest.raises(QuizValidationError, match='document organization'):
         validate_grounding({'type': 'mcq', 'question': 'Which statement is presented in the course-note section GPS Background?'}, [], [])
@@ -247,6 +392,73 @@ def test_local_mcq_distractors_share_the_assessed_subject():
     assert all('GPS receiver' in option for option in quiz['options'])
     assert len(quiz['options']) == 4
     validate_grounding(quiz, [chunk], [], FocusFact(fact, 'f1', chunk))
+
+
+def test_local_mcq_expands_rate_of_change_with_its_named_measurement():
+    movement = (
+        'The centroid value of spectrum (MNF) progressively moves towards the lower '
+        'frequency values demonstrating myoelectric manifestations of muscle fatigue.'
+    )
+    rate = 'The rate of change can be taken as an index of fatigue.'
+    chunk = {
+        'text': f'{movement} {rate}',
+        'section': 'Example 3.3 EMG as an index of muscle fatigue',
+        'facts': [
+            {'text': movement, 'fact_key': 'mnf-movement'},
+            {'text': rate, 'fact_key': 'mnf-rate'},
+        ],
+    }
+
+    quiz, _ = local_quiz('mcq', FocusFact(rate, 'mnf-rate', chunk), [chunk], [], chunk['section'])
+
+    assert 'rate of change of the centroid value of spectrum (MNF)' in quiz['question']
+    assert movement in quiz['explanation']
+    assert rate in quiz['explanation']
+    validate_grounding(quiz, [chunk], [], FocusFact(rate, 'mnf-rate', chunk))
+
+
+def test_grounding_rejects_vague_rate_of_change_stem():
+    movement = (
+        'The centroid value of spectrum (MNF) progressively moves towards the lower '
+        'frequency values demonstrating myoelectric manifestations of muscle fatigue.'
+    )
+    rate = 'The rate of change can be taken as an index of fatigue.'
+    chunk = {'text': f'{movement} {rate}'}
+    focus = FocusFact(rate, 'mnf-rate', chunk)
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which statement correctly describes rate of change?',
+        'options': [rate, 'The rate of change can not be taken as an index of fatigue.'],
+        'correct_index': 0,
+        'explanation': rate,
+    }
+
+    with pytest.raises(QuizValidationError, match='self-contained'):
+        validate_grounding(quiz, [chunk], [], focus)
+
+
+def test_grounding_rejects_answer_only_explanation():
+    rate = 'The rate of change can be taken as an index of fatigue.'
+    chunk = {'text': rate}
+    quiz = {
+        'type': 'mcq',
+        'question': 'Which statement describes the rate of change of the centroid value of spectrum (MNF)?',
+        'options': [rate, 'The rate of change can not be taken as an index of fatigue.'],
+        'correct_index': 0,
+        'explanation': rate,
+    }
+
+    with pytest.raises(QuizValidationError, match='add context'):
+        validate_grounding(quiz, [chunk], [], FocusFact(rate, 'mnf-rate', chunk))
+
+
+def test_mcq_choices_use_neutral_colours_before_submission():
+    app_root = Path(__file__).resolve().parents[1]
+    css = (app_root / 'student_app/static/style.css').read_text(encoding='utf-8')
+
+    assert 'body[data-quiz-type="mcq"] .choice-btn {' in css
+    assert '--option-accent: var(--hku-teal);' in css
+    assert '--option-bg: #fff;' in css
 
 
 def test_history_escapes_explanations_and_keeps_sources(apps):

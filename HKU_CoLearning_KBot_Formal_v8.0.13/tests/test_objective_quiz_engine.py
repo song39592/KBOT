@@ -108,6 +108,34 @@ def test_prompt_and_validation_reject_chapter_meta_questions(kind):
     assert not _usable_fact("This chapter is relevant to the economic development of commerce.")
 
 
+@pytest.mark.parametrize("lead", ["Hence", "Therefore", "Thus", "Consequently"])
+def test_transitional_slide_sentence_is_not_a_standalone_quiz_fact(lead):
+    assert not _usable_fact(f"{lead}, one can compute FIR filtering by FFT.")
+
+
+def test_table_column_label_is_not_a_standalone_quiz_fact():
+    assert not _usable_fact("Column 4: Can be implemented as filter banks.")
+
+
+def test_subjectless_modal_fragment_is_not_a_standalone_quiz_fact():
+    assert not _usable_fact("Can be implemented easily as filter banks.")
+
+
+@pytest.mark.parametrize("text", [
+    "The CWT value \uf0e6 \uf0f7 is continuous-time filtering.",
+    "The diagram is not examined.",
+])
+def test_unreadable_formula_glyphs_and_exam_notes_are_not_quiz_facts(text):
+    assert not _usable_fact(text)
+
+
+def test_numbered_reason_lead_is_not_a_standalone_quiz_fact():
+    assert not _usable_fact(
+        "For biomedical signals that often have components that range from spikes "
+        "to slow waves, CWTs can be put to good use because 1."
+    )
+
+
 def test_empty_keyword_samples_bank(bank_app):
     _seed_excel_bank_row(bank_app, course="ch1", topic="GPS")
     with bank_app.app_context():

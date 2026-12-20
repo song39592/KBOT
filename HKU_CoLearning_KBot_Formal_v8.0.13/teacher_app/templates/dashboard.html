@@ -755,15 +755,16 @@
                 hideLoading();
                 const isSuccess = data.status === 'success';
                 const message = isSuccess
-                    ? data.message
+                    ? (data.duplicate ? 'This file is already in the knowledge base.' : data.message)
                     : (String(data.message || '').includes('Knowledge Service is unavailable')
                         ? 'The Teacher App cannot reach the Knowledge Service at http://127.0.0.1:5100.\nStart that service and try again.'
                         : data.message);
-                showNotice(
-                    isSuccess ? 'Knowledge Uploaded' : 'Knowledge Service Unavailable',
-                    message,
-                    isSuccess ? 'success' : 'error'
-                );
+                const report = isSuccess && data.extraction;
+                const status = report && ['running', 'queued'].includes(report.state)
+                    ? ' Local content is ready. PDF recognition continues in the background.' : '';
+                showNotice(isSuccess ? 'Knowledge Uploaded' : 'Knowledge Service Unavailable',
+                    message + status, isSuccess ? 'success' : 'error', report ? 'View extraction report' : 'OK',
+                    report ? () => location.assign('{{ request.script_root }}/knowledge/report/' + encodeURIComponent(data.doc_id)) : null);
                 document.getElementById('knowledgeInput').value = '';
                 loadKnowledgeList();
             } catch (e) {
@@ -803,7 +804,8 @@
                 }
                 el.innerHTML = docs.map(d => `
                     <div class="flex justify-between items-center py-1">
-                        <span title="${d.doc_id}">${escapeHtml(d.source_file)} (${d.chunk_count} chunks, ${d.chapter_count || 1} chapter${(d.chapter_count || 1) === 1 ? '' : 's'})</span>
+                        <span style="min-width:0;overflow-wrap:anywhere" title="${escapeHtml(d.doc_id)}">${escapeHtml(d.source_file)} (${d.chunk_count} chunks, ${d.chapter_count || 1} chapter${(d.chapter_count || 1) === 1 ? '' : 's'})
+                        ${/\.pdf$/i.test(d.source_file) ? '<br><a style="text-decoration:underline;color:#67e8cf" href="{{ request.script_root }}/knowledge/report/'+encodeURIComponent(d.doc_id)+'">Extraction report</a>' : ''}</span>
                         <button onclick="deleteKnowledge('${d.doc_id}')" class="text-slate-500 hover:text-red-400"><i class="fas fa-times"></i></button>
                     </div>
                 `).join('');

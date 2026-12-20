@@ -1,4 +1,7 @@
 .env
+.env.pdf
+**/pdf_receipts/
+data/windows-notes-test/
 .venv/
 __pycache__/
 *.py[cod]

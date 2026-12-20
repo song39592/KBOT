@@ -11,6 +11,7 @@ from typing import Any
 
 from .document_parser import _valid_term, explicit_term_pairs, fact_sentences, infer_document_label, parse_document, split_chunks
 from .retrieval import diverse_rank, fingerprint, lexical_score, tokens
+from .pdf_jobs import PdfJobs
 
 
 SCHEMA_VERSION = 3
@@ -197,7 +198,9 @@ class KnowledgeRepository:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         self._lock = RLock()
+        self._upload_lock = RLock()
         self.initialize()
+        self.pdf_jobs = PdfJobs(self)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.database_path, timeout=30, factory=_ClosingConnection)
@@ -215,6 +218,10 @@ class KnowledgeRepository:
                   id TEXT PRIMARY KEY, filename TEXT NOT NULL, label TEXT NOT NULL, sha256 TEXT NOT NULL UNIQUE,
                   stored_path TEXT NOT NULL, uploaded_by TEXT NOT NULL DEFAULT '', uploaded_at TEXT NOT NULL,
                   page_count INTEGER NOT NULL, chunk_count INTEGER NOT NULL, section_count INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS pdf_jobs (
+                  document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                  run_id TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL, payload TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS pages (
                   document_id TEXT NOT NULL, page INTEGER NOT NULL, chapter_label TEXT NOT NULL,
@@ -280,6 +287,11 @@ class KnowledgeRepository:
         return self.semantic_index.status(total_chunks=total_chunks)
 
     def upload(self, data: bytes, filename: str, uploaded_by: str = "") -> dict[str, Any]:
+        # Keep simultaneous duplicate uploads from replacing one another's stored PDF.
+        with self._upload_lock:
+            return self._upload(data,filename,uploaded_by)
+
+    def _upload(self, data: bytes, filename: str, uploaded_by: str) -> dict[str, Any]:
         if not data:
             raise ValueError("The uploaded file is empty.")
         sha256 = hashlib.sha256(data).hexdigest()
@@ -288,7 +300,7 @@ class KnowledgeRepository:
         if existing:
             result = self.get_document(existing["id"])
             result["duplicate"] = True
-            return result
+            return self.pdf_jobs.attach(result)
         pages = parse_document(data, filename)
         if not pages:
             raise ValueError("No readable text was found in the uploaded file.")
@@ -314,12 +326,22 @@ class KnowledgeRepository:
                     "INSERT INTO pages(document_id,page,chapter_label,section_label,text) VALUES(?,?,?,?,?)",
                     [(doc_id, item.page, item.chapter, item.section, item.text) for item in pages],
                 )
+                if stored_path.suffix == ".pdf":
+                    self.pdf_jobs.register(connection,doc_id,pages)
+                chunk_keys: set[str] = set()
                 for position, item in enumerate(chunks):
                     chapter_id = f"{doc_id}:{self._slug(item['chapter'])}"
                     section_id = f"{chapter_id}:{self._slug(item['section'])}"
                     chunk_id = f"{doc_id}:{position:05d}"
                     key_material = f"{doc_id}:{item['page']}:{item['text']}"
                     knowledge_key = f"K-{fingerprint(key_material)}"
+                    # Lexical normalization drops Greek letters, signs and formatting.
+                    # Preserve existing keys unless another chunk on this upload used
+                    # the same key. The position also distinguishes identical repeats.
+                    if knowledge_key in chunk_keys:
+                        exact = f"{chunk_id}:{item['text']}".encode("utf-8")
+                        knowledge_key = "K-" + hashlib.sha256(exact).hexdigest()[:24]
+                    chunk_keys.add(knowledge_key)
                     connection.execute(
                         "INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?,?)",
                         (chunk_id, doc_id, chapter_id, item["chapter"], section_id, item["section"], item["page"], position, item["text"], knowledge_key),
@@ -356,7 +378,7 @@ class KnowledgeRepository:
             stored_path.unlink(missing_ok=True)
             raise
         self._sync_semantic_index(indexed_chunks)
-        return self.get_document(doc_id)
+        return self.pdf_jobs.attach(self.get_document(doc_id),pages)
 
     def get_document(self, document_id: str) -> dict[str, Any]:
         with self._connect() as connection:
@@ -427,6 +449,7 @@ class KnowledgeRepository:
         used: dict | None = None,
         topic_mode: bool = False,
         neighbor_pages: int = 0,
+        trace_pool: bool = False,
     ) -> dict[str, Any]:
         limit = self._bounded_limit(limit, 8, 1, 20)
         sql = "SELECT c.*,d.filename source_file,d.label document_label FROM chunks c JOIN documents d ON d.id=c.document_id"
@@ -595,6 +618,8 @@ class KnowledgeRepository:
         return {
             "results": selected,
             "candidate_count": len(pool),
+            **({"pool": [{key: row[key] for key in ("chunk_id", "page", "relevance")}
+                         for row in pool]} if trace_pool else {}),
             "coverage_exhausted": exhausted,
             "topic_scope": scope or {},
             "retrieval_backend": semantic_backend,

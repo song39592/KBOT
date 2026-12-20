@@ -17,6 +17,8 @@ from werkzeug.utils import secure_filename
 from common.config import apply_overrides, env, env_bool, env_float, env_int, resolve_path
 from knowledge_service.chroma_index import ChromaKnowledgeIndex
 from knowledge_service.repository import KnowledgeRepository
+from student_app.notes_experiment import ExactBGE, Experiment, ExperimentError
+from student_app.notes_retrieval import retrieve_answer, v9_evidence
 
 
 BUILD_VERSION = "knowledge-service-8.0.13"
@@ -36,6 +38,7 @@ def create_app(overrides: dict | None = None) -> Flask:
         "KNOWLEDGE_CHROMA_TOP_K": env_int("KNOWLEDGE_CHROMA_TOP_K", 80, 1, 250),
         "KNOWLEDGE_DENSE_SEARCH_WEIGHT": env_float("KNOWLEDGE_DENSE_SEARCH_WEIGHT", 0.35, 0.0, 0.65),
         "TESTING": False,
+        "NOTES_LAB_USER_IDS": env("NOTES_LAB_USER_IDS"),
     }
     app.config.update(apply_overrides(config, overrides))
     if app.config["TESTING"] and not (overrides or {}).get("KNOWLEDGE_CHROMA_ENABLED"):
@@ -53,7 +56,10 @@ def create_app(overrides: dict | None = None) -> Flask:
         dense_weight=app.config["KNOWLEDGE_DENSE_SEARCH_WEIGHT"],
     )
     app.extensions["knowledge_repository"] = repository
+    if not app.config["TESTING"]:
+        repository.pdf_jobs.resume()
     app.extensions["knowledge_chunk_index"] = index
+    app.extensions["notes_encoder"] = ExactBGE(app.config["KNOWLEDGE_EMBEDDING_MODEL_PATH"])
 
     def authorized(admin: bool) -> bool:
         expected = app.config["KNOWLEDGE_ADMIN_KEY" if admin else "KNOWLEDGE_READ_KEY"]
@@ -96,6 +102,57 @@ def create_app(overrides: dict | None = None) -> Flask:
             return deny()
         return jsonify({"ok": True, "chapters": repository.chapters()})
 
+    @app.post("/api/notes/lab-evidence")
+    def lab_evidence():
+        if not app.config["NOTES_LAB_USER_IDS"]:
+            return jsonify(ok=False, error="Lab disabled."), 404
+        if not authorized(False):
+            return deny()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(ok=False, error="Invalid experiment."), 400
+        question, chapter, topic, strategy = (data.get(k) for k in ("question", "chapter_id", "topic", "strategy"))
+        weight, depth = data.get("weight", 0.5), data.get("depth", 20)
+        if (not all(isinstance(v, str) and v.strip() for v in (question, chapter, topic, strategy))
+                or not 3 <= len(question) <= 1000 or len(topic) > 120 or len(chapter) > 512
+                or type(weight) not in (float, int) or not 0 < weight < 1
+                or type(depth) is not int or not 16 <= depth <= 100):
+            return jsonify(ok=False, error="Invalid experiment parameters."), 400
+        try:
+            client = Experiment(repository, app.extensions["notes_encoder"], strategy, weight, depth)
+        except ExperimentError:
+            return jsonify(ok=False, error="Unknown strategy."), 400
+        trace = {}
+        try:
+            result = retrieve_answer(client, question, chapter, topic, trace)
+        except ExperimentError as exc:
+            app.logger.warning("Lab retrieval unavailable: %s", exc)
+            return jsonify(ok=False, error="Lab retrieval unavailable."), 503
+        return jsonify(ok=True, strategy=strategy, result=result, trace=trace)
+
+    @app.post("/api/notes/evidence")
+    def notes_evidence():
+        if not authorized(False):
+            return deny()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(ok=False, error="Expected a Notes request."), 400
+        question = str(data.get("question") or "").strip()
+        chapter = str(data.get("chapter_id") or "").strip()
+        topic = " ".join(str(data.get("topic") or question).casefold().split())
+        if not chapter or not 3 <= len(question) <= 1000 or not 1 <= len(topic) <= 120:
+            return jsonify(ok=False, error="Invalid Notes question, topic or chapter."), 400
+        strategy = data.get("strategy", "V9")
+        if strategy not in ("V9", "V10", "V11"):
+            return jsonify(ok=False, error="Unsupported Notes strategy."), 400
+        try:
+            result, source = v9_evidence(repository, app.extensions["notes_encoder"],
+                                         question, chapter, topic, {}, strategy=strategy)
+        except ExperimentError as exc:
+            app.logger.warning("%s retrieval unavailable: %s", strategy, exc)
+            return jsonify(ok=False, error=f"{strategy} retrieval unavailable."), 503
+        return jsonify(ok=True, strategy=strategy, result=result, topic_source=source)
+
     @app.post("/api/search")
     def search():
         if not authorized(False):
@@ -108,6 +165,7 @@ def create_app(overrides: dict | None = None) -> Flask:
             used=data.get("used") if isinstance(data.get("used"), dict) else {},
             topic_mode=data.get("topic_mode") is True,
             neighbor_pages=data.get("neighbor_pages") or 0,
+            trace_pool=app.config.get("NOTES_LOCAL_LAB", False),
         )
         return jsonify({"ok": True, **result, "count": len(result["results"])})
 
@@ -160,6 +218,45 @@ def create_app(overrides: dict | None = None) -> Flask:
         except KeyError:
             return jsonify({"ok": False, "error": "Document not found."}), 404
         return jsonify({"ok": True, "pages": repository.pages(document_id)})
+
+    @app.get("/api/admin/documents/<document_id>/extraction")
+    def extraction_report(document_id):
+        if not authorized(True):
+            return deny()
+        report = repository.pdf_jobs.report(document_id)
+        if report is None:
+            return jsonify(ok=False, error="No PDF report. Upload the original PDF to process legacy material."), 404
+        return jsonify(ok=True, report=report)
+
+    @app.post("/api/admin/documents/<document_id>/extraction/review")
+    def review_extraction(document_id):
+        if not authorized(True):
+            return deny()
+        data = request.get_json(silent=True)
+        if not isinstance(data,dict):
+            return jsonify(ok=False,error="Expected a review action."), 400
+        try:
+            teacher = str(data.get("teacher") or "admin")[:128]
+            result = repository.pdf_jobs.review(document_id,data,teacher)
+        except KeyError:
+            return jsonify(ok=False,error="No PDF report for this document."), 404
+        except ValueError as exc:
+            return jsonify(ok=False,error=str(exc)), 409
+        except (OSError,IndexError):
+            return jsonify(ok=False,error="Cannot read the source PDF."), 422
+        return jsonify(ok=True,**result), 200, {"Cache-Control":"no-store"}
+
+    @app.post("/api/admin/documents/<document_id>/extraction/retry")
+    def retry_extraction(document_id):
+        if not authorized(True):
+            return deny()
+        try:
+            repository.pdf_jobs.schedule(document_id, retry=True)
+        except KeyError:
+            return jsonify(ok=False, error="No PDF report for this document."), 404
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 409
+        return jsonify(ok=True, report=repository.pdf_jobs.report(document_id)), 202
 
     @app.post("/api/admin/documents")
     def upload_document():
