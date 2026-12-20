@@ -7,8 +7,10 @@
   const template = document.querySelector('#notes-source-template');
   const explanation = answer.querySelector('#notes-explanation');
   const feedback = answer.querySelector('#notes-feedback');
-  const webButton = answer.querySelector('#notes-check');
   const webResult = answer.querySelector('#notes-web-result');
+  const webTitle = webResult.querySelector('h2 span');
+  const webContent = webResult.querySelector('.web-content');
+  let webRequest = null;
   const toggles = answer.querySelectorAll('button[aria-expanded][aria-controls]');
   let recordId = null;
 
@@ -135,32 +137,70 @@
     button.addEventListener('click', () => togglePanel(button, button.getAttribute('aria-expanded') !== 'true'));
   }
 
-  webButton.addEventListener('click', async () => {
-    if (!recordId || webButton.disabled) return;
-    const checkedRecord = recordId;
-    webButton.disabled = true;
-    webResult.textContent = 'Searching the web and checking the answer…';
-    try {
-      const result = await api(`/api/notes/${encodeURIComponent(checkedRecord)}/web-check`, {method: 'POST'});
-      if (recordId !== checkedRecord) return;
-      const verdict = {supported: 'Supported', partial: 'Partially supported', conflict: 'Conflicting evidence', insufficient: 'Insufficient evidence'};
-      webResult.replaceChildren(makeNode('h3', 'Web search results'), makeNode('p', result.web_answer),
-        makeNode('strong', verdict[result.verdict]), makeNode('p', result.reason));
-      for (const source of result.sources || []) {
-        const link = makeNode('a', source.title);
-        link.href = source.url;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        const row = makeNode('p');
-        row.append(link);
-        webResult.append(row);
-      }
-    } catch (error) {
-      if (recordId === checkedRecord) webResult.textContent = error.message;
-    } finally {
-      if (recordId === checkedRecord) webButton.disabled = false;
+  function renderWebResult(result) {
+    const links = makeNode('ul', undefined, 'web-sources');
+    const seen = new Set();
+    for (const source of result.sources || []) {
+      let url;
+      try { url = new URL(source.url); } catch { continue; }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || seen.has(url.href)) continue;
+      seen.add(url.href);
+      const link = makeNode('a', source.title?.trim() || url.hostname);
+      link.href = url.href;
+      link.rel = 'noopener noreferrer';
+      link.target = '_blank';
+      const item = makeNode('li');
+      item.append(link);
+      links.append(item);
     }
-  });
+    // An unsupported model response must never be presented as a sourced answer.
+    if (!seen.size) {
+      webContent.textContent = 'No usable web sources were found for this question.';
+      return;
+    }
+    const text = result.web_answer?.trim();
+    webTitle.textContent = text ? 'Web Search answer' : 'Web Search';
+    webContent.replaceChildren(makeNode('p', text || 'No separate web answer was available.', 'web-answer'));
+    const verdict = {
+      supported: 'Agrees with the course answer', partial: 'Partial agreement',
+      conflict: 'Conflicts with the course answer', insufficient: 'Not enough evidence to compare'
+    }[result.verdict];
+    if (verdict) {
+      const comparison = makeNode('div', undefined, 'web-comparison');
+      comparison.append(makeNode('strong', verdict));
+      if (result.reason?.trim()) comparison.append(makeNode('p', result.reason.trim()));
+      webContent.append(comparison);
+    }
+    webContent.append(makeNode('h3', 'Web sources'), links);
+  }
+
+  async function searchWeb(id) {
+    const request = new AbortController();
+    webRequest = request;
+    webTitle.textContent = 'Web Search';
+    webContent.textContent = 'Searching the web…';
+    webContent.setAttribute('aria-busy', 'true');
+    webResult.hidden = false;
+    // The Web Search bot has a 90 second transport timeout.
+    const timeout = setTimeout(() => request.abort(), 100000);
+    try {
+      const result = await api('/api/notes/' + encodeURIComponent(id) + '/web-check', {
+        method: 'POST', signal: request.signal
+      });
+      if (webRequest === request) renderWebResult(result);
+    } catch (error) {
+      if (webRequest !== request) return;
+      webContent.textContent = error.status === 503
+        ? 'Web Search is not configured for this site.'
+        : 'Web Search is temporarily unavailable. Your Notes response is still available above.';
+    } finally {
+      clearTimeout(timeout);
+      if (webRequest === request) {
+        webContent.setAttribute('aria-busy', 'false');
+        webRequest = null;
+      }
+    }
+  }
 
   feedback.addEventListener('submit', async event => {
     event.preventDefault();
@@ -187,6 +227,10 @@
     const payload = jsonData(form);
     submit.disabled = true;
     recordId = null;
+    webRequest?.abort();
+    webRequest = null;
+    webResult.hidden = true;
+    webContent.replaceChildren();
     answer.classList.add('hidden');
     setFormMessage(form, 'Preparing your explanation…');
     try {
@@ -194,14 +238,14 @@
       recordId = data.record_id;
       if (data.lab_saved) form.dispatchEvent(new CustomEvent('lab-saved', {detail: recordId}));
       for (const button of toggles) togglePanel(button, false);
-      webButton.disabled = false;
-      webResult.replaceChildren();
       feedback.reset();
       feedback.querySelector('button').disabled = false;
       setFormMessage(feedback, '');
       renderAnswer(data, payload);
       setFormMessage(form, '');
       answer.classList.remove('hidden');
+      // The course answer and feedback remain usable while Web Search runs.
+      if (recordId) void searchWeb(recordId);
       answer.focus({preventScroll: true});
       if (answer.getBoundingClientRect().bottom > window.innerHeight) {
         answer.scrollIntoView({block: 'start'});

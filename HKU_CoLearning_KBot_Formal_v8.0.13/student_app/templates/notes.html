@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}Notes Question Answering · HKU Co-Learning KBot{% endblock %}
 {% block styles %}
-<link rel="stylesheet" href="{{ url_for('static', filename='notes_answer.css') }}?v=2">
+<link rel="stylesheet" href="{{ url_for('static', filename='notes_answer.css') }}?v=3">
 {% endblock %}
 {% macro icon(path) -%}
 <svg class="note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ path }}"/></svg>
@@ -10,7 +10,7 @@
 <section class="page-heading">
   <span class="page-eyebrow">Notes Question Answering</span>
   <h1>Ask the uploaded course notes</h1>
-  <p>Course-note evidence is used when available. KBot may also use general knowledge to clarify incomplete notes, and it displays supporting pages when a course reference is used.</p>
+  <p>KBot shows course references first and labels any extra AI explanation. When enabled, Web Search automatically sends your question, the course answer and cited excerpts to Coze for a separate answer.</p>
 </section>
 
 <section class="quiz-card notes-card">
@@ -53,11 +53,14 @@
       <div class="answer-text"></div>
     </section>
     <div id="notes-coverage" hidden></div>
+    <section id="notes-web-result" aria-labelledby="notes-web-title" hidden>
+      <h2 id="notes-web-title">
+        {{ icon('M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0M2.5 12h19M12 2.5c-5 5-5 14 0 19 5-5 5-14 0-19') }}
+        <span>Web Search</span>
+      </h2>
+      <div class="web-content" aria-live="polite" aria-atomic="true"></div>
+    </section>
     <div class="answer-tools">
-      <button type="button" id="notes-check" aria-controls="notes-web-result">
-        {{ icon('M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0M2.5 12h19M12 2.5c-5 5-5 14 0 19 5-5 5-14 0-19') }} Search the web
-        {{ icon('M4 12h16m-6-6 6 6-6 6') }}
-      </button>
       <button type="button" aria-expanded="false" aria-controls="notes-coverage">
         {{ icon('M5 4h14v16H5zM8 9l1 1 2-2m2 1h3m-8 6 1 1 2-2m2 1h3') }} Course coverage
         {{ icon('M6 9l6 6 6-6') }}
@@ -67,7 +70,6 @@
         {{ icon('M6 9l6 6 6-6') }}
       </button>
     </div>
-    <div id="notes-web-result" aria-live="polite"></div>
     <form id="notes-feedback" hidden>
       <label for="notes-category">Report a problem with this answer</label>
       <select id="notes-category" name="category"><option value="incorrect">Incorrect answer</option><option value="incomplete">Incomplete answer</option><option value="citation">Incorrect citation</option><option value="other">Other</option></select>
@@ -101,5 +103,5 @@
   {% if show_lab %}{% include "notes_lab.html" %}{% endif %}
 </section>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='notes_answer.js') }}?v=2"></script>
+{% block scripts %}<script src="{{ url_for('static', filename='notes_answer.js') }}?v=3"></script>
 {% if show_lab %}<script src="{{ url_for('static', filename='notes_lab.js') }}?v={{ config.NOTES_LAB_BUILD }}"></script>{% endif %}{% endblock %}

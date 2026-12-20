@@ -115,6 +115,10 @@ def test_question_saved_with_normalized_topic(tmp_path):
     assert checked.status_code == 200
     assert checked.json["ok"] is True
     assert checked.json["sources"] == [agent_result["sources"][0]]
+    agent_result["sources"] = [{"url": "javascript:alert(1)", "title": "Invalid link"}]
+    unverified = client.post(url).get_json()
+    assert unverified["verdict"] == "insufficient"
+    assert unverified["web_answer"] == "" and unverified["sources"] == []
     agent_result["sources"] = []
     assert client.post(url).json["verdict"] == "insufficient"
     agent_result.update(verdict="insufficient", reason="The search tool did not return results.")

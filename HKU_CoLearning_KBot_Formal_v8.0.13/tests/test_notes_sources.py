@@ -30,8 +30,10 @@ def test_sources_precede_answer_and_open_the_owned_pdf():
     page = client.get("/notes", headers={"X-Forwarded-Prefix": "/student"}).get_data(as_text=True)
     assert 'data-notes-url="/student/notes"' in page
     assert page.index('id="notes-citations"') < page.index('id="notes-explanation"') < page.index('id="notes-feedback"')
-    assert page.index('id="notes-explanation"') < page.index('id="notes-coverage"') < page.index('id="notes-check"')
-    assert 'aria-controls="notes-web-result"' in page and "Search the web" in page
+    assert page.index('id="notes-explanation"') < page.index('id="notes-coverage"') < page.index('id="notes-web-result"')
+    assert page.index('id="notes-web-result"') < page.index('id="notes-feedback"')
+    assert 'aria-labelledby="notes-web-title"' in page and "Web Search" in page
+    assert 'id="notes-check"' not in page and 'aria-controls="notes-web-result"' not in page
     assert "View course sources & highlighted excerpts" not in page
     assert "/student/static/notes_answer.js" in page
 

@@ -37,8 +37,17 @@ Stop any earlier local test service using these ports first.
 
 The Windows launcher loads the ignored `.env.coze` file when present. Set
 `COZE_NOTES_WEB_API_BASE`, `COZE_NOTES_WEB_BOT_ID`, and
-`COZE_NOTES_WEB_TOKEN` to enable the Note web-check button. Course answers
-use local excerpts by default. Do not commit actual API credentials.
+`COZE_NOTES_WEB_TOKEN` for Web Search. Use the same environment variables
+in the student service on the server. Keep credentials out of Git.
+
+After a successful Ask Notes submission, the student page displays the Notes
+response immediately and automatically posts once to the record's web-check
+endpoint. This sends the question, the course answer and cited excerpts to
+the configured Coze web bot and can consume additional tokens. The separate
+Web Search panel shows the answer, comparison and external links. If no usable
+source is returned, the panel withholds the web answer. Missing configuration
+or a failed lookup leaves the Notes response intact. History and retrieval
+experiments do not initiate background searches when viewed.
 
 ## Review and deployment
 
