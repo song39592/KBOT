@@ -28,8 +28,17 @@ _SLIDE_ARTIFACT = re.compile(
 )
 
 
+# Detached superscript references in flattened slides, including cached facts.
+# Keep dates, equations, version numbers and quantities such as "equals 2".
+_FOOTNOTE = re.compile(
+    r"\b(?:systems|devices|sensors|technologies|components|techniques|methods|applications)"
+    r"\s+[1-9]\d?[.]?$", re.I,
+)
+
+
 def has_slide_artifact(value: object) -> bool:
-    return bool(_SLIDE_ARTIFACT.search(clean_text(value)))
+    text = clean_text(value)
+    return bool(_SLIDE_ARTIFACT.search(text) or _FOOTNOTE.search(text))
 
 
 def quiz_has_slide_artifact(quiz: dict[str, Any]) -> bool:

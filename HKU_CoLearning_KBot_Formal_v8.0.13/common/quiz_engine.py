@@ -629,8 +629,29 @@ def _short_answer_evidence(
     return [(_polish_sentence(focus.text), focus.chunk)]
 
 
+_CHAPTER = re.compile(
+    r"\b(?:chapter|ch\.?|lecture|lesson|unit|week|module|slide)\s+"
+    r"(?:\d+(?:\.\d+)*|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b",
+    re.I,
+)
+
+
+def _fact_subject(text: str) -> str:
+    match = re.match(
+        r"^([^:;!?]{2,65}?)\s+(?:is|are|was|were|means|refers to|describes|provides?|uses?|"
+        r"allows?|enables?|requires?|can|has|have|measures?|converts?|consists?)\b", text, re.I,
+    )
+    subject = match[1].strip() if match else ""
+    if _CHAPTER.search(subject) or subject.lower() in {"it", "they", "this", "these", "there"}:
+        return ""
+    return subject
+
+
 def _short_answer_subject(focus: FocusFact, topic: str = "") -> str:
     section = clean_text(focus.chunk.get("section")).strip(" .:;-")
+    section = _CHAPTER.sub("", section).strip(" .:;–—-")
+    if re.fullmatch(r"(?:summary|overview|introduction|learning objectives|contents)", section, re.I):
+        section = ""
     if (
         section and len(section.split()) <= 12
         and not any(mark in section for mark in ("•", "|", ";"))
@@ -638,7 +659,8 @@ def _short_answer_subject(focus: FocusFact, topic: str = "") -> str:
         and not section.endswith("?")
     ):
         return section
-    return clean_text(topic) or "the selected course-note concept"
+    topic_label = "" if _CHAPTER.search(topic) else clean_text(topic)
+    return _fact_subject(focus.text) or topic_label
 
 
 def _short_answer_relation_labels(points: list[str]) -> list[str]:
@@ -736,14 +758,22 @@ def _short_answer_question(
                 return f"According to the course notes, what are the two defining characteristics of {subjects[0]}?"
         return f"According to the course notes, state and explain the {point_count} points about {subject}?"
     point = clean_text(points[0]) if points else ""
-    relation = re.match(
-        r"^(.{2,90}?)\s+(?:is|are|was|were|means|refers to|describes|provides|uses|allows|enables|requires)\b",
-        point,
-        re.IGNORECASE,
-    )
-    if relation:
-        concept = clean_text(relation.group(1)).strip(" .:;-")
-        return f"According to the course notes, what is stated about {concept}?"
+    concept = _fact_subject(point)
+    if concept:
+        predicate = point[len(concept):].strip()
+        concept = re.sub(r"^(A|An|The) ", lambda m: m[0].lower(), concept)
+        if re.match(r"^(?:is|means|refers to)\s+(?:a|an|the)\s", predicate, re.I):
+            return f"What is {concept}?"
+        if re.match(r"^(?:uses|requires|measures|provides|enables)\s", predicate, re.I):
+            verb = predicate.split()[0][:-1]
+            return f"What does {concept} {verb}?"
+        if re.match(r"^converts? .+ (?:to|into) .+", predicate, re.I):
+            auxiliary = "does" if predicate.lower().startswith("converts ") else "do"
+            return f"What input {auxiliary} {concept} convert, and what is the output?"
+        if re.match(r"^consists? of\b", predicate, re.I):
+            auxiliary = "does" if predicate.lower().startswith("consists ") else "do"
+            return f"What {auxiliary} {concept} consist of?"
+        return f"How would you describe {concept} using the course notes?"
     if ":" in point:
         label = clean_text(point.split(":", 1)[0]).strip(" .:;-")
         if 1 <= len(label.split()) <= 10:
@@ -761,12 +791,13 @@ def _short_answer_question_matches_evidence(
     topic: str = "",
 ) -> bool:
     question_text = clean_text(question)
-    if not question_text.endswith("?"):
+    if _CHAPTER.search(question_text) or not question_text.endswith("?"):
         return False
     if _definition_subject(topic) and not set(tokens(_definition_subject(topic))) <= set(tokens(question_text)):
         return False
     question_terms = {term for term in tokens(question_text) if term not in _GENERIC_TERMS}
     section_terms = {term for term in tokens(focus.chunk.get("section")) if term not in _GENERIC_TERMS}
+    section_terms.update(set(tokens(_fact_subject(focus.text))) - _GENERIC_TERMS)
     label_terms = {
         term
         for label in _short_answer_relation_labels(points)
@@ -860,6 +891,8 @@ def _prepare_short_answer_quiz(
     evidence = _short_answer_evidence(focus, chunks, topic)
     points = [text for text, _chunk in evidence]
     subject = _short_answer_subject(focus, topic)
+    if not subject and not _short_answer_relation_labels(points):
+        raise QuizUnavailableError("No specific concept found in this section.")
     authoritative_question = _short_answer_question(subject, points, focus, chunks, topic)
     candidate_question = clean_text(quiz.get("question"))
     question = (
@@ -962,6 +995,8 @@ def validate_grounding(
     term_candidates: list[dict[str, Any]],
     focus: FocusFact | None = None,
 ) -> None:
+    if _CHAPTER.search(clean_text(quiz.get("question"))) and quiz.get("type") == "short_answer":
+        raise QuizValidationError("Ask about a specific concept instead of a chapter.")
     if quiz_has_slide_artifact(quiz):
         raise QuizValidationError("Question contains an unreadable slide fragment.")
     context = _all_context(chunks)
@@ -2235,6 +2270,8 @@ def generation_prompt(
             "explanation must state the exact supported course-note fact and identify the changed detail for a False item. Do not change the required index."
         ),
         "short_answer": (
+            "Ask a natural student question about a named concept. Never ask to explain a chapter. "
+            "Choose a definition, mechanism, comparison or application only when supported by the evidence. "
             "Use the REQUIRED SHORT-ANSWER KEY POINTS below as the marking rubric. The question subject must name the "
             "same course-note section, concept, list, or labelled items as those required points; do not ask only for broad "
             "points about the STUDENT TOPIC. If there is more than one point, the question must explicitly ask for that "
