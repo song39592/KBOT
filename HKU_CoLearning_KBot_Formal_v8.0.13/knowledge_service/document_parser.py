@@ -13,6 +13,7 @@ from typing import Any
 from docx import Document
 from pypdf import PdfReader
 
+from common.quiz_parser import has_slide_artifact
 from .pdf_layout import PdfRegion, layout_regions, visible_title_chars
 from .pdf_math import MATH_PREFIX, formula_regions
 from .pdf_ocr import OCR_PREFIX, open_pdf_ocr, paragraphs
@@ -722,6 +723,8 @@ def fact_sentences(text: str) -> list[str]:
     facts: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+", normalized):
         sentence = clean_text(sentence).strip("\u2022\u25fc\uf06e\u2013- ")
+        if has_slide_artifact(sentence):
+            continue
         words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", sentence)
         lowered = sentence.casefold()
         bibliography = re.search(r"\b(?:theory,? practice and applications|further reading|references?|copyright|isbn)\b", lowered)
