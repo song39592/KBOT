@@ -17,6 +17,10 @@ from .quiz_parser import (
     option_identity, quiz_has_slide_artifact,
 )
 from .mcq_answers import correct_indices
+from .quiz_wording import (
+    BULLETS, article_lower, clean_fact, fact_prompt, fact_subject,
+    matching_instruction, usable_concept, vague_question,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -238,7 +242,9 @@ def _definition_relation_score(topic: str, text: object) -> float:
         return 0.70
     return 0.0
 
-def select_focus(chunks: list[dict[str, Any]], history: dict | None = None, topic: str = "") -> FocusFact:
+def select_focus(chunks: list[dict[str, Any]], history: dict | None = None, topic: str = "", *,
+                 short_answer: bool = False) -> FocusFact:
+    eligible = _short_answer_fact if short_answer else _usable_fact
     used_facts = _used(history, "facts")
     if _definition_subject(topic):
         definition_candidates: list[tuple[float, FocusFact]] = []
@@ -255,7 +261,7 @@ def select_focus(chunks: list[dict[str, Any]], history: dict | None = None, topi
             definition_candidates.sort(key=lambda item: item[0], reverse=True)
             return definition_candidates[0][1]
     for chunk in chunks:
-        facts = [fact for fact in list(chunk.get("facts", [])) if _usable_fact(fact.get("text"))]
+        facts = [fact for fact in list(chunk.get("facts", [])) if eligible(fact.get("text"))]
         facts.sort(
             key=lambda fact: lexical_score(topic, f"{chunk.get('section', '')} {fact.get('text', '')}") if topic else 0.5,
             reverse=True,
@@ -269,7 +275,7 @@ def select_focus(chunks: list[dict[str, Any]], history: dict | None = None, topi
         text = clean_text(chunk.get("text"))
         if text:
             sentence = next(
-                (part for part in re.split(r"(?<=[.!?])\s+|\n+", text) if _usable_fact(part)),
+                (part for part in re.split(r"(?<=[.!?])\s+|\n+", text) if eligible(part)),
                 "",
             )
             if sentence:
@@ -281,7 +287,7 @@ def select_focus(chunks: list[dict[str, Any]], history: dict | None = None, topi
         for fact in chunk.get("facts", []):
             text = clean_text(fact.get("text"))
             score = lexical_score(topic, f"{chunk.get('section', '')} {text}") if topic else 0.5
-            if _usable_fact(text) and _fact_matches_topic(topic, text, chunk):
+            if eligible(text) and _fact_matches_topic(topic, text, chunk):
                 reusable.append((score, text, str(fact.get("fact_key") or f"F-{fingerprint(text)}"), chunk))
     if reusable:
         reusable.sort(key=lambda item: item[0], reverse=True)
@@ -476,12 +482,28 @@ def _phrase_in_notes(value: object, context: str) -> bool:
     return bool(phrase_tokens) and len(phrase_tokens & set(tokens(context))) / len(phrase_tokens) >= 0.85
 
 
+def _short_answer_fact(value: object) -> bool:
+    text = clean_text(value)
+    if _usable_fact(text):
+        return True
+    # Short answers can cover explicit relationships outside the shared
+    # objective-question predicate list, including "works by" and "must".
+    return (18 <= len(text) <= 360 and not _is_meta_assessment(text)
+            and _readable_lecture_text(text) and _balanced_delimiters(text)
+            and (re.match(r"^when\s+[^,]+,\s*", text, re.I)
+                 or not any(re.search(pattern, text, re.I) for pattern in _BAD_FRAGMENT_PATTERNS))
+            and fact_prompt(text) is not None)
+
+
 def _usable_short_answer_point(value: object, section: object = "") -> bool:
     text = clean_text(value).strip("•–- ")
     words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", text)
     lowered = text.casefold()
     section_text = clean_text(section).strip(" .:;-").casefold()
     if not (4 <= len(words) <= 55 and 18 <= len(text) <= 360):
+        return False
+    if (not _readable_lecture_text(text) or has_slide_artifact(text) or _is_meta_assessment(text)
+            or re.search(rf"[{BULLETS}]|\b(?:input output|from wiki|see (?:figure|slide))\b", text, re.I)):
         return False
     if text.endswith((":", "?")) or lowered.startswith(("class discussions", "references", "further reading")):
         return False
@@ -524,109 +546,71 @@ def _short_answer_evidence(
     topic: str = "",
     max_points: int = 4,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Select a coherent Short Answer rubric without creating an open list.
+    """Use one relation or a complete labelled group from the same slide.
 
-    Small, explicit bullet groups (two to four relations) are treated as one
-    multi-point rubric.  A slide with many possible examples is not truncated to
-    an arbitrary first four; in that case the question is narrowed to the selected
-    focus fact so another valid set of examples is not unfairly marked wrong.
+    Proximity alone does not make two sentences part of a shared rubric.
+    Never collect every heading, figure caption and sentence under a section.
     """
-    source_file = clean_text(focus.chunk.get("source_file"))
+    fact = clean_fact(focus.text)
+    subject = _definition_subject(topic)
+    if subject:
+        for clause in re.split(r";\s+", fact):
+            if _definition_relation_score(topic, clause):
+                return [(point, focus.chunk) for point in _atomic_definition_points(clause)]
+        raise QuizUnavailableError("The selected passage does not define the requested concept.")
+
     page = focus.chunk.get("page")
-    if _definition_subject(topic):
-        # A narrow definition topic is not a request for all glossary terms
-        # on the slide. In a semicolon-separated definition, keep only the
-        # clause which actually defines the requested subject.
-        point = clean_text(focus.text)
-        subject = _definition_subject(topic)
-        for clause in re.split(r";\s+", point):
-            if subject and re.search(rf"\b{re.escape(subject)}\b", clause, re.IGNORECASE):
-                point = clause
-                break
-        return [(statement, focus.chunk) for statement in _atomic_definition_points(point)]
-    section = clean_text(focus.chunk.get("section"))
-    scoped: list[tuple[int, dict[str, Any]]] = []
-    for chunk in chunks:
-        same_chunk = clean_text(chunk.get("chunk_id")) == clean_text(focus.chunk.get("chunk_id"))
-        same_page = (
-            source_file and clean_text(chunk.get("source_file")) == source_file
-            and page is not None and chunk.get("page") == page
+    source = focus.chunk.get("document_id") or focus.chunk.get("source_file")
+    scoped = [focus.chunk]
+    if source and page is not None:
+        scoped.extend(
+            chunk for chunk in chunks
+            if chunk is not focus.chunk
+            and (chunk.get("document_id") or chunk.get("source_file")) == source
+            and chunk.get("page") == page
+            and chunk.get("section") == focus.chunk.get("section")
         )
-        same_section = section and clean_text(chunk.get("section")) == section
-        if same_chunk or same_page or same_section:
-            scoped.append((80 if same_chunk else 65 if same_page else 40, chunk))
-    if not scoped:
-        scoped = [(80, focus.chunk)]
 
-    def distinct(items: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
-        output: list[tuple[str, dict[str, Any]]] = []
-        for text, chunk in items:
-            value = _polish_sentence(text)
-            if value.count("“") != value.count("”"):
-                value = value.replace("“", "").replace("”", "")
-            if not _usable_short_answer_point(value, chunk.get("section")):
-                continue
-            if any(
-                value.casefold() in existing.casefold()
-                or existing.casefold() in value.casefold()
-                or jaccard(value, existing) >= 0.78
-                for existing, _ in output
-            ):
-                continue
-            output.append((value, chunk))
-        return output
-
-    # Explicit label/detail relations are the strongest evidence that a slide is
-    # asking for a finite list (for example Pull, Push and Tracking).
-    relation_items: list[tuple[str, dict[str, Any]]] = []
-    for _priority, chunk in sorted(scoped, key=lambda item: item[0], reverse=True):
+    grouped: dict[str, tuple[str, dict[str, Any]]] = {}
+    for chunk in scoped:
         for relation in _bullet_relations(chunk.get("text")):
-            label = clean_text(relation.get("label")).rstrip(" .:;-")
-            definition = clean_text(relation.get("definition"))
-            if label and definition:
-                relation_items.append((f"{label}: {definition}", chunk))
-    relation_points = distinct(relation_items)
-    if 2 <= len(relation_points) <= max_points:
-        focus_value = _polish_sentence(focus.text)
-        if not any(
-            focus_value.casefold() in point.casefold()
-            or point.casefold() in focus_value.casefold()
-            or jaccard(focus_value, point) >= 0.68
-            for point, _ in relation_points
-        ):
-            relation_points.insert(0, (focus_value, focus.chunk))
-        if 2 <= len(relation_points) <= max_points:
-            return relation_points
+            label = clean_fact(relation["label"]).rstrip(" .:;-")
+            point = _polish_sentence(f"{label}: {relation['definition']}")
+            if not _balanced_quotes(point):
+                label = _display_label(label)
+                point = point.replace("“", "").replace("”", "")
+            if not usable_concept(label) or not _usable_short_answer_point(point, chunk.get("section")):
+                continue
+            key = label.casefold()
+            if key in grouped and jaccard(grouped[key][0], point) < 0.8:
+                raise QuizUnavailableError("A label has conflicting definitions on the same slide.")
+            grouped.setdefault(key, (point, chunk))
 
-    general_items: list[tuple[int, float, str, dict[str, Any]]] = []
+    matching = [
+        pair for pair in grouped.values()
+        if fact.casefold().rstrip(".") in pair[0].casefold() or jaccard(fact, pair[0]) >= 0.6
+    ]
+    if matching and 2 <= len(grouped) <= max_points:
+        return list(grouped.values())
+    if matching:
+        return matching[:1]
+    if (1 <= len(grouped) < max_points and _fact_subject(fact)
+            and re.match(r"^.{2,65}?\s+(?:is|are|means|refers to)\s+", fact, re.I)
+            and _usable_short_answer_point(fact, focus.chunk.get("section"))):
+        # A definition introducing its own labelled group, e.g. LBS followed
+        # by Pull, Push, Tracking. Never attach a definition from another page.
+        if all(chunk is focus.chunk for _, chunk in grouped.values()):
+            return [(fact, focus.chunk), *grouped.values()]
 
-    def add(text: object, chunk: dict[str, Any], priority: int) -> None:
-        value = _polish_sentence(text)
-        if not _usable_short_answer_point(value, chunk.get("section")):
-            return
-        relevance = lexical_score(topic, f"{chunk.get('section', '')} {value}") if topic else 0.5
-        general_items.append((priority, relevance, value, chunk))
-
-    add(focus.text, focus.chunk, 100)
-    for priority, chunk in scoped:
-        for fact in list(chunk.get("facts") or []):
-            add(fact.get("text"), chunk, priority)
-        normalized = re.sub(r"\n[•–-]\s*", ". ", str(chunk.get("text") or ""))
-        for sentence in re.split(r"(?<=[.!?])\s+|\n+", normalized):
-            add(sentence, chunk, priority - 2)
-
-    general_items.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    general_points = distinct([(text, chunk) for _priority, _relevance, text, chunk in general_items])
-    if 1 <= len(general_points) <= max_points:
-        if len(general_points) == 1:
-            atomic = _atomic_definition_points(general_points[0][0])
-            if 2 <= len(atomic) <= max_points:
-                return [(point, general_points[0][1]) for point in atomic]
-        return general_points
-    atomic = _atomic_definition_points(focus.text)
+    atomic = _atomic_definition_points(fact)
     if 2 <= len(atomic) <= max_points:
         return [(point, focus.chunk) for point in atomic]
-    return [(_polish_sentence(focus.text), focus.chunk)]
+    prompt = fact_prompt(fact)
+    if prompt and len(prompt.points) <= max_points:
+        return [(point, focus.chunk) for point in prompt.points]
+    if not _usable_short_answer_point(fact, focus.chunk.get("section")):
+        raise QuizUnavailableError("No complete short-answer fact is available.")
+    return [(fact, focus.chunk)]
 
 
 _CHAPTER = re.compile(
@@ -637,30 +621,20 @@ _CHAPTER = re.compile(
 
 
 def _fact_subject(text: str) -> str:
-    match = re.match(
-        r"^([^:;!?]{2,65}?)\s+(?:is|are|was|were|means|refers to|describes|provides?|uses?|"
-        r"allows?|enables?|requires?|can|has|have|measures?|converts?|consists?)\b", text, re.I,
-    )
-    subject = match[1].strip() if match else ""
-    if _CHAPTER.search(subject) or subject.lower() in {"it", "they", "this", "these", "there"}:
-        return ""
-    return subject
+    subject = fact_subject(text)
+    return "" if _CHAPTER.search(subject) else subject
 
 
 def _short_answer_subject(focus: FocusFact, topic: str = "") -> str:
-    section = clean_text(focus.chunk.get("section")).strip(" .:;-")
-    section = _CHAPTER.sub("", section).strip(" .:;–—-")
-    if re.fullmatch(r"(?:summary|overview|introduction|learning objectives|contents)", section, re.I):
-        section = ""
-    if (
-        section and len(section.split()) <= 12
-        and not any(mark in section for mark in ("•", "|", ";"))
-        and not re.match(r"^(?:what|how|why|when|where)\b", section, re.IGNORECASE)
-        and not section.endswith("?")
-    ):
+    concept = _fact_subject(focus.text)
+    if concept:
+        return article_lower(concept)
+    section = _CHAPTER.sub("", clean_text(focus.chunk.get("section"))).strip(" .:;–—-")
+    section = re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", section)
+    section = re.sub(r"^(?:introduction to|overview of)\s+", "", section, flags=re.I)
+    if usable_concept(section) and not re.match(r"^(?:what|how|why|when|where)\b", section, re.I):
         return section
-    topic_label = "" if _CHAPTER.search(topic) else clean_text(topic)
-    return _fact_subject(focus.text) or topic_label
+    return clean_text(topic) if usable_concept(topic) and not _CHAPTER.search(topic) else ""
 
 
 def _short_answer_relation_labels(points: list[str]) -> list[str]:
@@ -691,97 +665,53 @@ def _short_answer_question(
     chunks: list[dict[str, Any]] | None = None,
     topic: str = "",
 ) -> str:
-    point_count = len(points)
-    if _definition_subject(topic) and point_count == 1:
-        return f"According to the course notes, what is the definition of {_definition_subject(topic)}?"
+    if not points:
+        return ""
+    if _definition_subject(topic) and len(points) == 1:
+        return f"What is the definition of {_definition_subject(topic)}?"
     labels = _short_answer_relation_labels(points)
-    context_chunks = list(chunks or [])
-    if focus is not None:
-        same_section = [
-            chunk for chunk in context_chunks
-            if clean_text(chunk.get("section")) == clean_text(focus.chunk.get("section"))
-        ]
-        context = "\n".join(clean_text(chunk.get("text")) for chunk in (same_section or [focus.chunk]))
-    else:
-        context = "\n".join(clean_text(chunk.get("text")) for chunk in context_chunks)
+    if labels:
+        if not all(usable_concept(label) for label in labels):
+            return ""
+        if len(labels) == len(points) - 1 and subject:
+            concept = re.sub(r"^(?:a|an|the)\s+", "", subject, flags=re.I)
+            return f"How would you define {concept} and explain {_joined_labels(labels)}?"
+        if len(labels) != len(points):
+            return ""
+        if len(labels) == 1:
+            return f"What does {labels[0]} mean?"
+        section = clean_text(focus.chunk.get("section")) if focus else subject
+        if "structure" in section.casefold() and usable_concept(section):
+            return f"What are the {len(labels)} components of the {section}, and what does each do?"
+        if any(re.search(r"\bapplications?\b", label, re.I) for label in labels):
+            principles = [label for label in labels if not re.search(r"\bapplications?\b", label, re.I)]
+            if principles and subject:
+                return f"How do {_joined_labels(principles)} relate to {subject}, and what are its applications?"
+        if all(label.lower().startswith("use as ") for label in labels):
+            roles = [re.sub(r"^use as ", "", label, flags=re.I) for label in labels]
+            owner = re.sub(r"^(?:values|uses|roles) of ", "", section, flags=re.I)
+            if usable_concept(owner):
+                return f"How can {owner} be used as {_joined_labels(roles)}?"
+        if subject and re.search(r"\bworking principles?\b", clean_text(focus.chunk.get("text")) if focus else "", re.I):
+            return f"How do {_joined_labels(labels)} contribute to the operation of {subject}?"
+        if len(labels) == 2:
+            return f"How do {labels[0]} and {labels[1]} differ?"
+        return f"What do the terms {_joined_labels(labels)} mean?"
 
-    if point_count > 1 and len(labels) == point_count:
-        application_labels = [label for label in labels if re.search(r"\bapplications?\b", label, re.IGNORECASE)]
-        principle_labels = [label for label in labels if label not in application_labels]
-        if application_labels and principle_labels:
-            owner = clean_text(topic) or subject or "the selected concept"
-            return (
-                f"According to the course notes, explain {_joined_labels(principle_labels)} "
-                f"and state the listed application examples of {owner}?"
-            )
-        structure_match = re.search(
-            r"\bstructure of (?:a|an|the)\s+([^:\n.]{2,80})",
-            context,
-            re.IGNORECASE,
-        )
-        if structure_match:
-            owner = clean_text(structure_match.group(1)).strip(" .:;-")
-            return f"According to the course notes, name and explain the {point_count} components of the {owner} structure?"
-
-        values_match = re.match(r"^Values of\s+(.+)$", subject, re.IGNORECASE)
-        if values_match:
-            owner = clean_text(values_match.group(1)).strip(" .:;-")
-            return f"According to the course notes, state and explain the {point_count} values of {owner}?"
-
-        if point_count <= 4:
-            owner = subject or clean_text(topic)
-            if "structure" in owner.casefold():
-                return f"According to the course notes, name and explain the {point_count} components listed under {owner}?"
-            preposition = "in" if re.fullmatch(r"[A-Z]{2,8}", owner) else "under"
-            return f"According to the course notes, explain {_joined_labels(labels)} {preposition} {owner}?"
-
-    if labels and point_count == len(labels) + 1:
-        first = clean_text(points[0])
-        concept_match = re.match(
-            r"^(?:A|An|The)?\s*(.{2,80}?)\s+(?:is|are|means|refers to|describes)\b",
-            first,
-            re.IGNORECASE,
-        )
-        concept = clean_text(concept_match.group(1)).strip(" .:;-") if concept_match else subject
-        return (
-            f"According to the course notes, define {concept} and explain "
-            f"{_joined_labels(labels)}?"
-        )
-
-    if point_count > 1:
-        if focus and point_count == 2 and all(
-            re.match(r"^(?:A|An|The)\s+(.{2,65}?)\s+(?:is|are|emits?|produces?|reflects?|transmits?)\b", item, re.IGNORECASE)
-            for item in points
-        ):
-            subjects = [re.match(r"^(?:A|An|The)\s+(.{2,65}?)\s+(?:is|are|emits?|produces?|reflects?|transmits?)\b", item, re.IGNORECASE).group(1) for item in points]
-            if subjects[0].casefold() == subjects[1].casefold():
-                return f"According to the course notes, what are the two defining characteristics of {subjects[0]}?"
-        return f"According to the course notes, state and explain the {point_count} points about {subject}?"
-    point = clean_text(points[0]) if points else ""
-    concept = _fact_subject(point)
-    if concept:
-        predicate = point[len(concept):].strip()
-        concept = re.sub(r"^(A|An|The) ", lambda m: m[0].lower(), concept)
-        if re.match(r"^(?:is|means|refers to)\s+(?:a|an|the)\s", predicate, re.I):
-            return f"What is {concept}?"
-        if re.match(r"^(?:uses|requires|measures|provides|enables)\s", predicate, re.I):
-            verb = predicate.split()[0][:-1]
-            return f"What does {concept} {verb}?"
-        if re.match(r"^converts? .+ (?:to|into) .+", predicate, re.I):
-            auxiliary = "does" if predicate.lower().startswith("converts ") else "do"
-            return f"What input {auxiliary} {concept} convert, and what is the output?"
-        if re.match(r"^consists? of\b", predicate, re.I):
-            auxiliary = "does" if predicate.lower().startswith("consists ") else "do"
-            return f"What {auxiliary} {concept} consist of?"
-        return f"How would you describe {concept} using the course notes?"
-    if ":" in point:
-        label = clean_text(point.split(":", 1)[0]).strip(" .:;-")
-        if 1 <= len(label.split()) <= 10:
-            return f"According to the course notes, explain the item “{label}” under {subject}?"
-    lead = clean_text(point.split(",", 1)[0]).strip(" .:;-")
-    if 1 <= len(lead.split()) <= 8 and lead.casefold() != subject.casefold():
-        return f"What detail do the course notes give for “{lead}” under {subject}?"
-    return f"According to the course notes, explain the selected point about {subject}?"
+    fact = focus.text if focus else points[0]
+    prompt = fact_prompt(fact)
+    if prompt and tuple(points) == prompt.points:
+        return prompt.question
+    if len(points) == 2 and _fact_subject(points[0]) and _fact_subject(points[0]) == _fact_subject(points[1]):
+        return f"What are the two defining characteristics of {article_lower(_fact_subject(points[0]))}?"
+    # Application examples may be a complete gerund phrase rather than a
+    # sentence, e.g. "Receiving alerts ...". Name the task, not its slide.
+    if len(points) == 1 and subject and re.match(r"^[A-Z][a-z]+ing\s", points[0]):
+        task, sep, detail = points[0].partition(",")
+        if sep and re.match(r"\s*such as\b", detail, re.I) and 2 <= len(task.split()) <= 8:
+            owner = re.sub(r"^applications of ", "", subject, flags=re.I)
+            return f"What is an example of “{task}” in {owner}?"
+    return ""
 
 
 def _short_answer_question_matches_evidence(
@@ -790,56 +720,77 @@ def _short_answer_question_matches_evidence(
     points: list[str],
     topic: str = "",
 ) -> bool:
-    question_text = clean_text(question)
-    if _CHAPTER.search(question_text) or not question_text.endswith("?"):
+    text = clean_text(question)
+    if not points or _CHAPTER.search(text) or not text.endswith("?") or vague_question(text):
         return False
-    if _definition_subject(topic) and not set(tokens(_definition_subject(topic))) <= set(tokens(question_text)):
+    if _is_meta_assessment(text) or has_slide_artifact(text):
         return False
-    question_terms = {term for term in tokens(question_text) if term not in _GENERIC_TERMS}
-    section_terms = {term for term in tokens(focus.chunk.get("section")) if term not in _GENERIC_TERMS}
-    section_terms.update(set(tokens(_fact_subject(focus.text))) - _GENERIC_TERMS)
-    label_terms = {
-        term
-        for label in _short_answer_relation_labels(points)
-        for term in tokens(label)
-        if term not in _GENERIC_TERMS
-    }
-    requested_subject = set(tokens(_definition_subject(topic))) if topic else set()
-    # The direct validator does not receive the topic. An explicitly worded
-    # definition question can still be checked against its focus fact; for
-    # general prompts, preserve the stricter section/label matching rule.
-    focus_subject_terms = (
-        {word for word in tokens(focus.text) if word not in _GENERIC_TERMS}
-        if re.search(r"\bdefinition of\b", question_text, re.I) else set()
-    )
-    if not question_terms or not (question_terms & (section_terms | label_terms | requested_subject | focus_subject_terms)):
+    required = set(tokens(_definition_subject(topic)))
+    question_terms = set(tokens(text))
+    if not required <= question_terms:
         return False
+
     labels = _short_answer_relation_labels(points)
-    has_application_point = any(re.search(r"\bapplications?\b", label, re.IGNORECASE) for label in labels)
-    if has_application_point and re.search(r"\bprinciples?\b", question_text, re.IGNORECASE):
-        # A mixed rubric containing an application bullet must not be described
-        # as four principles. The backend-generated question names the different
-        # expectations explicitly.
+    if len(set(label.casefold() for label in labels)) != len(labels):
         return False
-    if 0 < len(labels) < len(points):
-        # One leading definition followed by labelled relations is a legitimate
-        # structure (for example: define LBS, then explain Pull/Push/Tracking).
-        first = clean_text(points[0]) if points else ""
-        leading_definition = bool(re.match(
-            r"^(?:A|An|The)?\s*.{2,80}?\s+(?:is|are|means|refers to|describes)\b",
-            first, re.IGNORECASE,
-        ))
-        if not (len(labels) == len(points) - 1 and leading_definition):
-            # Other mixed labelled/unlabelled evidence is too easy for a fluent
-            # Agent to describe inaccurately. Use the backend question instead.
+    if labels and not all(usable_concept(label) for label in labels):
+        return False
+    if labels and re.search(r"\bprinciples?\b", text, re.I) and any(
+        re.search(r"\bapplications?\b", label, re.I) for label in labels
+    ):
+        return False
+
+    # Regenerate the expected relationship from the source. This accepts
+    # answer spans without the subject (e.g. three methods or a condition)
+    # without relaxing the grounding check for arbitrary model output.
+    subject = _short_answer_subject(focus, topic)
+    local = _short_answer_question(subject, points, focus, topic=topic)
+    if local and text.casefold() == local.casefold():
+        return True
+    if len(points) == 1 and re.search(r"\b(?:and|or)\s+(?:how|why|who|what|where|when|which)\b", text, re.I):
+        return False
+    if re.search(r"\bwhy\b|\breason for\b", text, re.I) and not re.search(
+        r"\b(?:because|causes?|due to|results? from|so that|since)\b", focus.text, re.I
+    ):
+        return False
+    if labels:
+        if not all(label.casefold() in text.casefold() for label in labels):
             return False
-    if len(points) > 1:
-        number_words = {2: "two", 3: "three", 4: "four"}
-        count_present = bool(re.search(rf"\b{len(points)}\b", question_text)) or number_words.get(len(points), "") in question_text.casefold()
-        labels = _short_answer_relation_labels(points)
-        labels_present = bool(labels) and all(clean_text(label).casefold() in question_text.casefold() for label in labels)
-        clearly_plural_traits = bool(re.search(r"\b(?:characteristics|properties|features|requirements|conditions)\b", question_text, re.IGNORECASE))
-        if not count_present and not labels_present and not (len(points) == 2 and clearly_plural_traits):
+        if len(labels) == len(points):
+            return True
+        if len(labels) != len(points) - 1 or not _fact_subject(points[0]):
+            return False
+
+    prompt = fact_prompt(focus.text)
+    concept = prompt.subject if prompt else _fact_subject(focus.text)
+    if re.search(r"\bdefinition of\b", text, re.I):
+        concept = re.split(r"\bdefinition of\b", text, flags=re.I)[-1].rstrip("? ")
+        if not _definition_relation_score(f"definition of {concept}", focus.text):
+            return False
+    anchors = set(tokens(concept)) - _GENERIC_TERMS
+    if not anchors or not anchors <= question_terms:
+        return False
+
+    if len(points) > 1 and not labels:
+        count = {2: "two", 3: "three", 4: "four"}.get(len(points))
+        if not count or not re.search(rf"\b(?:{len(points)}|{count})\b", text, re.I):
+            if not (len(points) == 2 and re.search(r"\b(?:characteristics|properties|features)\b", text, re.I)):
+                return False
+    if re.search(r"\b(?:working principle|how (?:does|do) .+ work)\b", text, re.I) and not re.search(
+        r"\b(?:by|using|combines?|converts?|first|then)\b", focus.text, re.I
+    ):
+        return False
+    if prompt and tuple(points) == prompt.points:
+        # A shared noun is insufficient. Preserve the action and any given
+        # condition when a model proposes a rephrasing.
+        condition = re.search(r"\b(?:if|when)\s+([^,?]+)", prompt.question, re.I)
+        if condition:
+            if not set(tokens(condition[1])) <= question_terms:
+                return False
+        if prompt.question.startswith("Why ") and not re.search(r"\b(?:why|reason)\b", text, re.I):
+            return False
+        action = re.search(r"\b(?:does|do|can) .+? (measure|detect|produce|combine|convert|fit|require|use)\b", prompt.question, re.I)
+        if action and action[1].casefold() not in question_terms:
             return False
     return True
 
@@ -859,8 +810,8 @@ def _short_answer_reference(points: list[str]) -> str:
 
 def _short_answer_explanation(points: list[str]) -> str:
     if len(points) == 1:
-        return f"The course notes state: {_complete_point_sentence(points[0])}"
-    return "The course notes give the following required points: " + " ".join(
+        return _complete_point_sentence(points[0])
+    return " ".join(
         f"({index}) {_complete_point_sentence(point)}" for index, point in enumerate(points, 1)
     )
 
@@ -891,8 +842,6 @@ def _prepare_short_answer_quiz(
     evidence = _short_answer_evidence(focus, chunks, topic)
     points = [text for text, _chunk in evidence]
     subject = _short_answer_subject(focus, topic)
-    if not subject and not _short_answer_relation_labels(points):
-        raise QuizUnavailableError("No specific concept found in this section.")
     authoritative_question = _short_answer_question(subject, points, focus, chunks, topic)
     candidate_question = clean_text(quiz.get("question"))
     question = (
@@ -900,14 +849,64 @@ def _prepare_short_answer_quiz(
         if _short_answer_question_matches_evidence(candidate_question, focus, points, topic)
         else authoritative_question
     )
+    if not _short_answer_question_matches_evidence(question, focus, points, topic):
+        raise QuizUnavailableError("No specific question is supported by the selected fact.")
+    prompt = fact_prompt(focus.text)
+    explanation = _short_answer_explanation(points)
+    citations = _short_answer_citations(evidence)
+    if prompt and prompt.points == tuple(points):
+        # Keep the question context available in feedback and citations even
+        # when grading only the object of a verb or the items of a list.
+        sentence = clean_fact(focus.text)
+        sentence = re.split(r"\s+Model for (?:variable|series) \d+\b", sentence, maxsplit=1)[0]
+        if len(points) > 1 and any(symbol in sentence for symbol in BULLETS):
+            sentence = re.split(rf"[{BULLETS}]", sentence, maxsplit=1)[0] + _joined_labels(points)
+        sentence = clean_text(re.sub(rf"[{BULLETS}]", " ", sentence))
+        if all(point.rstrip(".") in sentence for point in points):
+            explanation = _complete_point_sentence(sentence)
+            citations = _short_answer_citations([(sentence, focus.chunk)])
     completed = {
         "type": "short_answer",
         "question": question,
         "key_points": points,
         "reference": _short_answer_reference(points),
-        "explanation": _short_answer_explanation(points),
+        "explanation": explanation,
     }
-    return completed, _short_answer_citations(evidence)
+    return completed, citations
+
+
+def _local_question_with_alternatives(
+    quiz_type: str, focus: FocusFact, chunks: list[dict[str, Any]], terms: list[dict[str, Any]],
+    history: dict, topic: str,
+) -> tuple[FocusFact, dict[str, Any], list[dict[str, Any]]]:
+    """Try each distinct in-scope fact at most once, with no extra agent call."""
+    def candidates():
+        yield focus
+        eligible = _short_answer_fact if quiz_type == "short_answer" else _usable_fact
+        prior = _used(history, "facts")
+        definition = quiz_type == "short_answer" and _definition_subject(topic)
+        alternatives: list[FocusFact] = []
+        seen = {focus.fact_key}
+        for chunk in chunks:
+            for item in chunk.get("facts") or []:
+                text = clean_text(item.get("text"))
+                key = str(item.get("fact_key") or f"F-{fingerprint(text)}")
+                if key in seen or not _fact_matches_topic(topic, text, chunk):
+                    continue
+                if not eligible(text) or (definition and not _definition_relation_score(topic, text)):
+                    continue
+                seen.add(key)
+                alternatives.append(FocusFact(text, key, chunk))
+        yield from sorted(alternatives, key=lambda f: (f.fact_key in prior, -lexical_score(topic, f.text)))
+
+    for candidate in candidates():
+        try:
+            quiz, citations = local_quiz(quiz_type, candidate, chunks, terms, topic)
+            validate_grounding(quiz, chunks, terms, candidate)
+            return candidate, quiz, citations
+        except (QuizUnavailableError, QuizValidationError):
+            continue
+    raise QuizUnavailableError(f"No self-contained {quiz_type} question is supported by this topic.")
 
 
 def _covers_short_answer_point(container: object, point: object) -> bool:
@@ -1001,6 +1000,8 @@ def validate_grounding(
         raise QuizValidationError("Question contains an unreadable slide fragment.")
     context = _all_context(chunks)
     quiz_type = quiz["type"]
+    if quiz_type in {"mcq", "matching"} and vague_question(clean_text(quiz.get("question"))):
+        raise QuizValidationError("The question concerns document organization or an unnamed concept.")
     if quiz_type == "mcq" and re.search(
         r"\b(?:presented|listed|appears?|found|stated)\s+(?:in|under|on)\s+(?:the\s+)?(?:course[- ]note|notes|section|chapter|slide)",
         clean_text(quiz.get("question")), re.I,
@@ -1109,12 +1110,12 @@ def validate_grounding(
             raise QuizValidationError("The Short Answer question does not match its course-note rubric.")
     elif quiz_type == "matching":
         allowed = {
-            (clean_text(item.get("term")).casefold(), clean_text(item.get("definition")))
-            for item in term_candidates if _meaningful_term(item.get("term"))
+            (term.casefold(), clean_text(item.get("definition")))
+            for item in term_candidates if (term := _matching_term(item.get("term")))
         }
         for left_index, term in enumerate(quiz["left"]):
             definition = quiz["right"][quiz["correct_mapping"][left_index]]
-            if not _matching_term(term):
+            if not _matching_term(term) or re.search(rf"[{BULLETS}]", term + definition):
                 raise QuizValidationError("A Matching term is a heading or fragment.")
             supported_pair = any(
                 term.casefold() == known_term and jaccard(definition, known_definition) >= 0.45
@@ -1252,7 +1253,7 @@ def _short_answer_focus(
     used_facts = _used(history, "facts")
     used_chunks = _used(history, "chunks")
     if _definition_subject(topic):
-        return select_focus(chunks, history, topic)
+        return select_focus(chunks, history, topic, short_answer=True)
     candidates: list[tuple[float, FocusFact]] = []
     for chunk in chunks:
         groups = _bullet_groups(chunk.get("text"))
@@ -1319,7 +1320,7 @@ def _short_answer_focus(
     if candidates:
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates[0][1]
-    return select_focus(chunks, history, topic)
+    return select_focus(chunks, history, topic, short_answer=True)
 
 
 def _relation_noun_phrases(relations: list[dict[str, str]]) -> list[str]:
@@ -1472,6 +1473,7 @@ def _term_definition_mcq(focus: FocusFact, chunks: list[dict[str, Any]], terms: 
     valid = [
         item for item in terms
         if _meaningful_term(item.get("term"))
+        and usable_concept(clean_text(item.get("term")))
         and _usable_definition(item.get("definition"))
         and _phrase_in_notes(item.get("definition"), context)
         and float(item.get("relevance", 0.0)) > 0
@@ -1513,7 +1515,7 @@ def _term_definition_mcq(focus: FocusFact, chunks: list[dict[str, Any]], terms: 
         "question": (
             "Which statement best describes a lamp in building services?"
             if re.fullmatch(r"In building services,\s+the lamp", term, re.IGNORECASE)
-            else f"Which statement best describes {_matching_term(term) or term} according to the course notes?"
+            else f"Which statement best describes {_matching_term(term) or term}?"
         ),
         "options": options,
         "correct_index": correct_index,
@@ -1577,7 +1579,7 @@ def _fact_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) -> dic
         subject = clean_text(topic)
     if re.match(r"^(?:for|by|to|with)\b", subject, re.IGNORECASE):
         raise QuizUnavailableError("The selected MCQ fact does not name a standalone subject.")
-    if not subject_is_specific:
+    if not subject_is_specific or not usable_concept(subject):
         raise QuizUnavailableError("The selected MCQ fact does not name a specific concept.")
     distractors = []
     for match in re.finditer(r"(?<![A-Za-z])\d+(?:\.\d+)?", answer):
@@ -1971,7 +1973,9 @@ def _alternate_fill_blank_focus(
 
 def _matching_term(value: object) -> str:
     """A displayed term must be ONE named concept, not an outline or list."""
-    term = clean_text(value).strip("•–-,:;. ")
+    term = clean_text(value).strip(BULLETS + "–-,:;. ")
+    if not usable_concept(term):
+        return ""
     if not re.search(r"[A-Za-z]", term) or re.search(
         r"^(?:since then|from then|later|next|previously|wikipedia definition|definition|overview|introduction|summary|example|history|evolution)(?:\b|$)", term, re.I,
     ):
@@ -2038,6 +2042,18 @@ def _matching_neighborhood_pairs(
     return output
 
 
+def _matching_from_pairs(chosen: list[dict[str, Any]], seed: str) -> dict[str, Any]:
+    definitions = [item["definition"] for item in chosen]
+    category = clean_text(chosen[0].get("category"))
+    if {item["term"].lower() for item in chosen} == {"input", "output"}:
+        category = "inputs and outputs"
+    return normalize_quiz({
+        "type": "matching",
+        "question": matching_instruction(category, definitions),
+        "pairs": [[item["term"], item["definition"]] for item in chosen],
+    }, "matching", seed)
+
+
 def local_quiz(
     quiz_type: str,
     focus: FocusFact,
@@ -2086,7 +2102,7 @@ def local_quiz(
             category = clean_text(source.get("category"))
             term = _matching_term(source.get("term"))
             definition = clean_text(source.get("definition")).rstrip(" .") + "."
-            if (lexical_score(topic, category) < 0.65 or not term
+            if (lexical_score(topic, category) < 0.65 or not term or re.search(rf"[{BULLETS}]", definition)
                     or not _usable_definition(definition) or not _readable_lecture_text(definition)):
                 continue
             group = glossary.setdefault(category, [])
@@ -2098,9 +2114,7 @@ def local_quiz(
         )
         if ranked_glossaries:
             chosen = ranked_glossaries[0][:4]
-            quiz = normalize_quiz({"type":"matching", "question":"Match each course-note term with its supported definition.",
-                                   "pairs":[[item["term"],item["definition"]] for item in chosen]},
-                                  "matching", focus.fact_key)
+            quiz = _matching_from_pairs(chosen, focus.fact_key)
             citations = [{"reference_id": i, "source_file": item.get("source_file", ""),
                           "chapter":"", "section":item.get("category", ""),
                           "page":item.get("page"), "excerpt":item["definition"],
@@ -2145,7 +2159,8 @@ def local_quiz(
         for item in pool:
             term = _matching_term(item.get("term"))
             definition = clean_text(item.get("definition")).rstrip(" .") + "."
-            if not term or not _usable_definition(definition) or not _readable_lecture_text(definition):
+            if (not term or re.search(rf"[{BULLETS}]", definition)
+                    or not _usable_definition(definition) or not _readable_lecture_text(definition)):
                 continue
             if term.casefold() in seen_terms:
                 continue
@@ -2179,9 +2194,7 @@ def local_quiz(
             raise QuizUnavailableError("The selected notes do not contain two distinct pairs in one coherent category.")
         best = max(coherent, key=lambda group: (min(3, len(group)), sum(score for score, _ in group)))
         chosen = [item for _score, item in best]
-        raw = {"type": "matching", "question": "Match each course-note term with its supported definition.",
-               "pairs": [[item["term"], item["definition"]] for item in chosen]}
-        quiz = normalize_quiz(raw, "matching", focus.fact_key)
+        quiz = _matching_from_pairs(chosen, focus.fact_key)
         citations = [{"reference_id": index, "source_file": item.get("source_file", ""), "chapter": "",
                       "section": item.get("category", ""), "page": item.get("page"),
                       "excerpt": clean_text(item.get("definition")),
@@ -2249,6 +2262,7 @@ def generation_prompt(
             "Do not include an option that is incomplete, an outline title, or longer than 55 words."
         ),
         "matching": (
+            "Use a direct instruction such as 'Match each term with its definition.' or 'Match each item with its description.' "
             "Choose 3–4 explicit term-definition, component-function, or concept-example relations from one coherent category. "
             "If only two clear relations exist, use two. Each left term must have exactly one defensible right match. "
             "Do not infer a relationship merely because two phrases occur in the same passage. "
@@ -2270,12 +2284,13 @@ def generation_prompt(
             "explanation must state the exact supported course-note fact and identify the changed detail for a False item. Do not change the required index."
         ),
         "short_answer": (
-            "Ask a natural student question about a named concept. Never ask to explain a chapter. "
-            "Choose a definition, mechanism, comparison or application only when supported by the evidence. "
-            "Use the REQUIRED SHORT-ANSWER KEY POINTS below as the marking rubric. The question subject must name the "
-            "same course-note section, concept, list, or labelled items as those required points; do not ask only for broad "
-            "points about the STUDENT TOPIC. If there is more than one point, the question must explicitly ask for that "
-            "number of points/aspects or name every labelled item. For two independent defining traits, "
+            "Ask a self-contained question a student could ask a classmate. Name the specific object and relationship. "
+            "Ask how a method works only when its steps are given, and why only when a reason is given. "
+            "When a condition is supplied, ask for its result. When comparing two concepts, say what to compare. "
+            "Do not use vague subjects like 'the simplest way', 'it' or 'the selected point'. Never reveal the answer. "
+            "Use the REQUIRED SHORT-ANSWER KEY POINTS below as the marking rubric. "
+            "For a complete list, specify the count or name the labels that need explaining. "
+            "For two independent defining traits, "
             "a natural plural question about characteristics is also acceptable. The key_points array, reference answer and explanation "
             "must cover every required point completely and accurately; never return only the first bullet."
         ),
@@ -2302,6 +2317,7 @@ REQUIRED OUTPUT SCHEMA: {schemas[quiz_type]}
 Use the references and allowed term pairs as the source of truth for the question, correct answer, explanation, and citations.
 For MCQ only, incorrect distractors may be AI-generated and do not need to appear in the references, but they must be plausible, clearly incorrect, parallel in form, and must not create an unlisted defensible correct answer.
 The question must test the FOCUS FACT and remain relevant to STUDENT TOPIC.
+Keep references in the explanation only. Do not mention course notes, slides, chapter numbers or selected points in the question.
 FOCUS FACT: {focus.text}
 STUDENT TOPIC: {topic or '(chapter-wide)'}
 FACT KEYS ALREADY USED: {json.dumps([key for key in (history or {}).get('facts', []) if key != focus.fact_key][-20:])}
@@ -2383,11 +2399,13 @@ def generate_quiz(
             if quiz_type == "short_answer":
                 quiz, citations = _prepare_short_answer_quiz(quiz, focus, chunks, topic)
             else:
+                if quiz_type == "matching" and (vague_question(quiz["question"]) or not quiz["question"].lower().startswith("match ")):
+                    quiz["question"] = matching_instruction(topic, quiz["right"])
                 citations = [citation(focus.chunk, focus.text)]
             stage = "grounding"
             validate_grounding(quiz, chunks, terms, focus)
             source = "coze_quiz_agent"
-        except (CozeTransportError, QuizValidationError, ValueError) as exc:
+        except (CozeTransportError, QuizUnavailableError, QuizValidationError, ValueError) as exc:
             # Never log exception text, prompts, answers, headers or tracebacks.
             # Transport causes distinguish timeout/network/HTTP failures safely.
             cause = exc.__cause__
@@ -2399,44 +2417,18 @@ def generate_quiz(
                 status if isinstance(status, int) else "none",
             )
             quiz = None
-    if quiz is None:
+    if quiz is None and quiz_type in {"short_answer", "mcq"}:
+        focus, quiz, citations = _local_question_with_alternatives(quiz_type, focus, chunks, terms, history, topic)
+    elif quiz is None:
         try:
             quiz, citations = local_quiz(
-                quiz_type,
-                focus,
-                chunks,
-                terms,
-                topic,
-                true_false_correct_index=true_false_correct_index,
+                quiz_type, focus, chunks, terms, topic, true_false_correct_index=true_false_correct_index,
             )
         except QuizUnavailableError:
-            if quiz_type == "mcq":
-                alternatives = []
-                for chunk in chunks:
-                    for fact in chunk.get("facts") or []:
-                        text = clean_text(fact.get("text"))
-                        key = str(fact.get("fact_key") or f"F-{fingerprint(text)}")
-                        if key != focus.fact_key and _usable_fact(text) and _fact_matches_topic(topic, text, chunk):
-                            alternatives.append(FocusFact(text, key, chunk))
-                alternatives.sort(key=lambda item: item.fact_key in _used(history, "facts"))
-                for alternate in alternatives:
-                    try:
-                        quiz, citations = local_quiz("mcq", alternate, chunks, terms, topic)
-                        validate_grounding(quiz, chunks, terms, alternate)
-                        focus = alternate
-                        break
-                    except (QuizUnavailableError, QuizValidationError):
-                        continue
-                else:
-                    raise QuizUnavailableError("No fact supports coherent MCQ choices.")
-            elif quiz_type != "fill_blank":
+            if quiz_type != "fill_blank":
                 raise
-            # The current unused fact may be valid for another question type
-            # but contain no concise blankable term. Search the remaining
-            # retrieved facts before reporting a learner-facing failure.
-            if quiz_type == "fill_blank":
-                focus = _alternate_fill_blank_focus(focus, chunks, terms, history, topic)
-                quiz, citations = local_quiz(quiz_type, focus, chunks, terms, topic)
+            focus = _alternate_fill_blank_focus(focus, chunks, terms, history, topic)
+            quiz, citations = local_quiz(quiz_type, focus, chunks, terms, topic)
         validate_grounding(quiz, chunks, terms, focus)
     if source != "coze_quiz_agent":
         evidence_package = build_generation_evidence(focus, chunks, terms, full_context=True)

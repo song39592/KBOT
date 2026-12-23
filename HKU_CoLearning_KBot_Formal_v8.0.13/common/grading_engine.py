@@ -278,16 +278,13 @@ def normalize_grading(
         raise ValueError("Grading reasoning is missing or incomplete.")
     point_results = _normalise_point_results(payload, points)
     if point_results:
-        # The external Agent is useful for paraphrases, but its numerical score is
-        # not allowed to under-mark an answer that visibly contains a required
-        # course-note point. A deterministic lexical guardrail upgrades only
-        # obvious 0/50/100 cases; it never lowers the Agent's semantic credit.
+        # Preserve semantic credit for paraphrases. Never promote a negation
+        # of a required point merely because all its keywords are present.
         point_token_sets = [set(tokens(point)) for point in points]
         frequencies = Counter(token for point_tokens in point_token_sets for token in point_tokens)
         for index, item in enumerate(point_results):
             distinctive = {token for token in point_token_sets[index] if frequencies[token] == 1}
-            local_credit = _credit_band(_point_credit(student_answer, item["point"], distinctive))
-            item["credit"] = max(int(item["credit"]), local_credit)
+            item["credit"] = _point_grade(student_answer, item["point"], distinctive, int(item["credit"]))
             item["comment"] = _point_comment(int(item["credit"]))
         score = round(sum(item["credit"] for item in point_results) / len(point_results))
         full = sum(1 for item in point_results if item["credit"] == 100)
@@ -335,6 +332,35 @@ def _point_credit(student_answer: str, point: str, distinctive_terms: set[str] |
     return max(0, min(100, round(100 * (0.82 * coverage + 0.18 * sequence))))
 
 
+_NEGATION = re.compile(r"\b(?:never|cannot|not(?! only)|no|without)\b|n['’]t\b", re.I)
+_PER_VARIABLE = re.compile(
+    r"\b(?:different|separate|individual|independent|single|one|an?)\s+(?:\w+\s+)?models?\s+"
+    r"(?:(?:for|to) (?:different|individual|each|every)|per)\s+(?:variables?|(?:time )?series)\b", re.I,
+)
+
+
+def _point_grade(answer: str, point: str, distinctive: set[str], agent_credit: int = 0) -> int:
+    """Score one required point. Keep the scope of a negation within its clause."""
+    if not answer.strip():
+        return agent_credit
+    terms = (distinctive or set(tokens(point))) - {"not", "no", "never", "without", "cannot"}
+    per_variable = re.fullmatch(
+        r"(?:employ|use|fit|build) (?:different|separate) models for (?:different|individual) (?:variables|series)\.?",
+        point, re.I,
+    )
+    for clause in re.split(r"[;!?\n]|\.\s+|,\s+(?=not\b|but\b|whereas\b)", answer, flags=re.I):
+        if per_variable:
+            if re.search(r"\b(?:same|shared|joint)\s+(?:\w+\s+)?model\b|\bmodel for all\b", clause, re.I):
+                return 0
+            if _PER_VARIABLE.search(clause):
+                return 0 if _NEGATION.search(clause) else 100
+        # Only override a judgement on a close restatement of this point.
+        # A negative statement about a different point should not affect it.
+        if terms and terms <= set(tokens(clause)) and bool(_NEGATION.search(clause)) != bool(_NEGATION.search(point)):
+            return 0
+    return max(agent_credit, _credit_band(_point_credit(answer, point, distinctive)))
+
+
 def local_semantic_grade(
     student_answer: str,
     reference_answer: str,
@@ -374,7 +400,7 @@ def local_semantic_grade(
     point_results: list[dict[str, Any]] = []
     for index, point in enumerate(points, 1):
         distinctive = {token for token in point_token_sets[index - 1] if frequencies[token] == 1}
-        credit = _credit_band(_point_credit(student_answer, point, distinctive))
+        credit = _point_grade(student_answer, point, distinctive)
         point_results.append({
             "index": index, "point": point, "credit": credit,
             "comment": _point_comment(credit),
