@@ -100,7 +100,6 @@ function answerControl(quiz) {
       input.type = multiple ? "checkbox" : "radio";
       input.name = "answer";
       input.value = String(index);
-      input.required = !multiple;
       const marker = makeNode("span", String.fromCharCode(65 + index), "choice-marker");
       const text = makeNode("span", option, "choice-text");
       label.append(input, marker, text);
@@ -115,7 +114,6 @@ function answerControl(quiz) {
       const selectWrap = makeNode("span", undefined, "custom-select");
       const select = document.createElement("select");
       select.name = `match_${index}`;
-      select.required = true;
       select.append(new Option("Choose a definition", ""));
       (quiz.right || []).forEach((definition, rightIndex) => select.append(new Option(definition, String(rightIndex))));
       selectWrap.append(select);
@@ -127,7 +125,6 @@ function answerControl(quiz) {
     const label = makeNode("label", quiz.type === "short_answer" ? "Your answer" : "Complete the blank", "field-label");
     const control = quiz.type === "short_answer" ? document.createElement("textarea") : document.createElement("input");
     control.name = "answer";
-    control.required = true;
     control.autocomplete = "off";
     if (control.tagName === "TEXTAREA") control.rows = 5;
     label.append(control);
@@ -326,9 +323,30 @@ function setupExercise(quizType, autoGenerate = false, fixedTopic = "") {
         if (working) return;
         const submit = form.querySelector('button[type="submit"]');
         const answer = readStudentAnswer(form, quiz);
-        if (quiz.type === "mcq" && quiz.multiple_answers && answer.length === 0) {
-          status.textContent = "Select at least one answer before submitting.";
-          status.className = "error-msg";
+        // An empty submission advances without grading. Index 0 is a valid choice.
+        const blank = Array.isArray(answer)
+          ? answer.every(value => value === null)
+          : !String(answer ?? "").trim();
+        if (blank) {
+          working = true;
+          generate.disabled = true;
+          const controls = Array.from(form.elements);
+          controls.forEach(control => { control.disabled = true; });
+          status.textContent = "Skipping without grading…";
+          status.className = "status-message";
+          try {
+            const result = await api("/api/exercise/skip", {
+              method: "POST",
+              body: JSON.stringify({ quiz_type: quizType, quiz_id: data.quiz_id }),
+            });
+            window.location.assign(result.redirect);
+          } catch (error) {
+            working = false;
+            generate.disabled = false;
+            controls.forEach(control => { control.disabled = false; });
+            status.textContent = error.message;
+            status.className = "error-msg";
+          }
           return;
         }
         if (quiz.type === "matching" && answer.some((item) => item === null || Number.isNaN(item))) {
@@ -347,7 +365,7 @@ function setupExercise(quizType, autoGenerate = false, fixedTopic = "") {
           target.append(resultCard(result));
           renderCitations("#citations", result.citations);
           if (result.completed) {
-            status.textContent = "Quiz flow complete. You have finished all five question types.";
+            status.textContent = "Quiz session complete.";
             status.className = "status-message";
             const actions = makeNode("div", undefined, "completion-actions");
             const history = makeNode("a", "View My History", "btn-primary");
