@@ -123,11 +123,26 @@ def _balanced_quotes(value: str) -> bool:
     return value.count("“") == value.count("”")
 
 
+# The student sees only the stem and choices, never the source slide.
+# Keep these patterns narrow: e.g. "Which of the following" is valid for MCQs.
+_UNCLEAR_STEM = re.compile(
+    r"^(?:it|they|this|these|that|those)\s+(?:is|are|was|were|uses?|allows?|provides?|requires?|can)\b"
+    r"|^(?:how|why|what|where|when)\s+(?:does|do|can|will|would|should)\s+(?:it|they|this|these|that|those)\s+"
+    r"(?:work|help|affect|mean|happen|change|differ|improve|operate|function|provide|use|require)\b"
+    r"|\b(?:as (?:shown|illustrated|discussed|mentioned) (?:above|below|earlier|previously)"
+    r"|(?:figure|diagram|table|graph|illustration) (?:above|below)|(?:above|following) (?:figure|diagram|graph|table)"
+    r"|(?:shown|illustrated) in (?:the )?(?:figure|diagram|graph|table)\s*\d+)\b"
+    r"|\b(the|an|is|are|of|and|or|to|for|in|which|does)\s+\1\b"
+    r"|\b(?:such as|consists of|because|including|and|or|the|an)\s*[?.!]*$",
+    re.I,
+)
+
+
 def _usable_fact(value: object) -> bool:
     text = clean_text(value).strip("•–- ")
     words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", text)
     lowered = text.casefold()
-    if _is_meta_assessment(text) or has_slide_artifact(text):
+    if _is_meta_assessment(text) or has_slide_artifact(text) or _UNCLEAR_STEM.search(text):
         return False
     if any(0xE000 <= ord(char) <= 0xF8FF for char in text):
         return False
@@ -160,7 +175,7 @@ def _usable_definition(value: object) -> bool:
     text = clean_text(value).strip("•–- ")
     words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", text)
     lowered = text.casefold()
-    if _is_meta_assessment(text) or has_slide_artifact(text):
+    if _is_meta_assessment(text) or has_slide_artifact(text) or _UNCLEAR_STEM.search(text):
         return False
     if not (4 <= len(words) <= 45 and 15 <= len(text) <= 300):
         return False
@@ -370,12 +385,17 @@ def _tf_topic_match(topic: str, value: str, chunk: dict[str, Any]) -> bool:
     return _section_is_dedicated(topic, chunk.get("section"))
 
 
+_TF_INSTRUCTION = re.compile(rf"[{BULLETS}]|^(?:try to|write your own|your task is to)\b", re.I)
+
+
 def _usable_true_false_fact(value: object) -> bool:
     """Require a complete proposition rather than a slide fragment.
 
     A slightly longer definitional sentence is acceptable because lecture
     slides often keep a full definition in one bullet.
     """
+    if _TF_INSTRUCTION.search(clean_text(value)):
+        return False
     if not (_usable_fact(value) or _usable_definition(value)) or not _readable_lecture_text(value):
         return False
     text = _polish_sentence(value)
@@ -998,8 +1018,12 @@ def validate_grounding(
         raise QuizValidationError("Ask about a specific concept instead of a chapter.")
     if quiz_has_slide_artifact(quiz):
         raise QuizValidationError("Question contains an unreadable slide fragment.")
+    if _UNCLEAR_STEM.search(clean_text(quiz.get("question"))):
+        raise QuizValidationError("Question is incomplete or needs context the learner cannot see.")
     context = _all_context(chunks)
     quiz_type = quiz["type"]
+    if quiz_type == "true_false" and _TF_INSTRUCTION.search(clean_text(quiz.get("question"))):
+        raise QuizValidationError("True/False requires a statement, not slide instructions.")
     if quiz_type in {"mcq", "matching"} and vague_question(clean_text(quiz.get("question"))):
         raise QuizValidationError("The question concerns document organization or an unnamed concept.")
     if quiz_type == "mcq" and re.search(
@@ -2317,6 +2341,8 @@ REQUIRED OUTPUT SCHEMA: {schemas[quiz_type]}
 Use the references and allowed term pairs as the source of truth for the question, correct answer, explanation, and citations.
 For MCQ only, incorrect distractors may be AI-generated and do not need to appear in the references, but they must be plausible, clearly incorrect, parallel in form, and must not create an unlisted defensible correct answer.
 The question must test the FOCUS FACT and remain relevant to STUDENT TOPIC.
+Read the question as a student seeing only the stem and choices. Use plain, natural classroom English.
+Name the subject, supply necessary conditions and ask one clear task. If the wording needs a missing diagram, prior sentence or unstated assumption, discard it and draft a standalone item before returning JSON.
 Keep references in the explanation only. Do not mention course notes, slides, chapter numbers or selected points in the question.
 FOCUS FACT: {focus.text}
 STUDENT TOPIC: {topic or '(chapter-wide)'}

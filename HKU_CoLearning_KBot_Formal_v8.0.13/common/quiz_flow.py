@@ -35,12 +35,7 @@ def transition(current: object, is_correct: bool) -> FlowTransition:
 
 
 def skip_transition(current: object) -> FlowTransition:
-    """Advance after an explicitly audited unavailable-stage skip.
-
-    This is used only when generation recovery has failed and no active quiz is
-    present.  It prevents a learner being trapped forever at one type while
-    keeping normal correct/incorrect progression server-authoritative.
-    """
+    """Advance one audited step without grading an answer."""
     active = current_type(current)
     if active == "short_answer":
         return FlowTransition(active, None, True, True)
