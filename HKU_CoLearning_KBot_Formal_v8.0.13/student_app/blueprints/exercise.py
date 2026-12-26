@@ -98,9 +98,7 @@ def _has_validated_topic(record: QuizSession) -> bool:
     # History is appended only after a grounded question has been generated.
     # Bank questions may lack a course fact key; their saved fingerprint still
     # proves that a question was served and keeps the original flow topic.
-    # A skip is permitted only after topic-scoped retrieval succeeded and both
-    # primary and local recovery generation failed, so an audited skip also
-    # validates the locked topic.
+    # Both voluntary and recovery skips follow a validated retrieval.
     return (
         _has_saved_quiz(record)
         or bool(_history(record).get("facts"))
@@ -818,10 +816,22 @@ def generate_action():
     return jsonify(_generation_response(draft, current, locked_topic_value))
 
 
+def _consume_draft(record: QuizSession) -> bool:
+    """Only one of submit and skip may consume the displayed draft."""
+    updated = (QuizSession.query
+               .filter_by(id=record.id, current_quiz_json=record.current_quiz_json)
+               .update({QuizSession.current_quiz_json: "{}"}, synchronize_session=False))
+    if not updated:
+        db.session.rollback()
+        return False
+    record.current_quiz_json = "{}"
+    return True
+
+
 @bp.post("/api/exercise/skip")
 @student_login_required
-def skip_unavailable_stage():
-    """Advance only after exhaustive generation recovery has failed."""
+def skip_stage():
+    """Skip an identified unanswered draft or an exhausted generation stage."""
     data = request.get_json(silent=True) or {}
     current = _current_type()
     requested = normalize_flow_type(data.get("quiz_type") or current)
@@ -832,14 +842,23 @@ def skip_unavailable_stage():
 
     record = _record()
     active = _loads(record.current_quiz_json, {})
-    if _has_saved_quiz(record, current):
-        return jsonify({"ok": False, "error": "An active question is available and must be answered."}), 409
+    voluntary = "quiz_id" in data
+    if voluntary:
+        if (data.get("quiz_type") != current or data.get("quiz_id") != active.get("quiz_id")
+                or not _has_saved_quiz(record, current) or "answer" in data):
+            return jsonify({"ok": False, "error": "Only the current unanswered question can be skipped."}), 409
+    elif active.get("quiz_id"):
+        return jsonify({"ok": False, "error": "Specify the active question to skip it."}), 409
     if _generation_marker(active):
         return jsonify({"ok": False, "error": "Question generation is still in progress. Please wait."}), 409
 
     failures = _generation_failures(record)
     failure = failures.get(current) if isinstance(failures.get(current), dict) else {}
-    if not failure or not failure.get("skippable"):
+    if voluntary:
+        if not _consume_draft(record):
+            return jsonify({"ok": False, "error": "This question has expired."}), 409
+        failure = {"reason": "student_skipped", "topic": session.get("quiz_topic", "")}
+    elif not failure or not failure.get("skippable"):
         return jsonify({"ok": False, "error": "This stage has not exhausted its safe generation recovery."}), 409
 
     topic = str(session.get("quiz_topic") or failure.get("topic") or "").strip()
@@ -850,6 +869,7 @@ def skip_unavailable_stage():
     if not isinstance(skipped, list):
         skipped = []
     skipped.append({
+        **({"quiz_id": active["quiz_id"]} if voluntary else {}),
         "quiz_type": current,
         "topic": topic,
         "reason": str(failure.get("reason") or "Generation unavailable")[:500],
@@ -875,8 +895,8 @@ def skip_unavailable_stage():
         else url_for("exercise.quiz_page", quiz_type=flow.next_type, autogenerate=1)
     )
     current_app.logger.warning(
-        "Exercise stage skipped after exhausted recovery session=%s type=%s topic=%r next=%s",
-        record.id, current, topic, flow.next_type,
+        "Exercise stage skipped voluntary=%s session=%s type=%s topic=%r next=%s",
+        voluntary, record.id, current, topic, flow.next_type,
     )
     return jsonify({
         "ok": True,
@@ -885,7 +905,7 @@ def skip_unavailable_stage():
         "next_type": flow.next_type,
         "completed": flow.completed,
         "redirect": redirect_url,
-        "message": "This unavailable question type was skipped after server-side recovery failed.",
+        "message": "Skipped without grading." if voluntary else "Skipped after recovery failed.",
     })
 
 
@@ -947,7 +967,8 @@ def submit_action():
                 "Defensive local grading also failed request=%s type=%s",
                 request_id, quiz.get("type"),
             )
-            record.current_quiz_json = "{}"
+            if not _consume_draft(record):
+                return jsonify({"ok": False, "error": "This question has expired."}), 409
             db.session.commit()
             _record_generation_failure(
                 record, current, str(draft.get("topic") or session.get("quiz_topic") or ""),
@@ -970,6 +991,8 @@ def submit_action():
         {**result, "generation_source": draft["generation_source"]},
         draft["citations"],
     )
+    if not _consume_draft(record):
+        return jsonify({"ok": False, "error": "This question has expired."}), 409
     db.session.add(StudentQARecord(
         id=draft["quiz_id"],
         student_name=session["student_username"],
@@ -1006,7 +1029,6 @@ def submit_action():
         update_time=now.isoformat(),
         created_at=now,
     ))
-    record.current_quiz_json = "{}"
 
     flow = transition(current, bool(result["is_correct"]))
     completed = flow.completed
