@@ -14,7 +14,7 @@ from .config import coze_quiz_types
 from .coze_transport import AgentKind, CozeAgentRouter, CozeTransportError
 from .quiz_parser import (
     QuizValidationError, clean_text, has_slide_artifact, normalize_quiz,
-    option_identity, quiz_has_slide_artifact,
+    MCQ_LETTERS, option_identity, quiz_has_slide_artifact, skip_key,
 )
 from .mcq_answers import correct_indices
 from .quiz_wording import (
@@ -450,7 +450,8 @@ def _true_false_focus(
         if clean_text(value).casefold().startswith(clean_text(topic).casefold() + " "):
             score += 0.18
         candidate = FocusFact(value, key, chunk)
-        if correct_index == 1 and _false_variant(value, key) is None:
+        statement = _false_variant(value, key) if correct_index == 1 else _polish_sentence(value)
+        if not statement or skip_key({"type": "true_false", "question": statement}) in _used(history, "skipped"):
             return
         candidates.append((0 if key in used_facts else 1, 1 if stored_fact else 0, score, -order, candidate))
 
@@ -923,6 +924,8 @@ def _local_question_with_alternatives(
         try:
             quiz, citations = local_quiz(quiz_type, candidate, chunks, terms, topic)
             validate_grounding(quiz, chunks, terms, candidate)
+            if skip_key(quiz) in _used(history, "skipped"):
+                continue
             return candidate, quiz, citations
         except (QuizUnavailableError, QuizValidationError):
             continue
@@ -1380,7 +1383,7 @@ def _display_label(value: object) -> str:
     return text.strip(" .:;-")
 
 
-def _shuffle_options(options: list[str], answer: str, seed: str, minimum: int = 4) -> tuple[list[str], int]:
+def _shuffle_options(options: list[str], answer: str, seed: str) -> tuple[list[str], int]:
     answer = clean_text(answer).strip("“”\"' ")
     answer_identity = option_identity(answer)
     distinct: list[str] = []
@@ -1391,11 +1394,10 @@ def _shuffle_options(options: list[str], answer: str, seed: str, minimum: int = 
         if item and identity not in seen:
             distinct.append(item)
             seen.add(identity)
-    if answer_identity not in seen:
-        distinct.insert(0, answer)
-    selected = [answer] + [item for item in distinct if option_identity(item) != answer_identity][:3]
-    if len(selected) < minimum:
-        raise QuizUnavailableError("The system could not construct four coherent MCQ options.")
+    distractors = [item for item in distinct if option_identity(item) != answer_identity]
+    selected = [answer, *distractors[:len(MCQ_LETTERS) - 1]]
+    if len(selected) != len(MCQ_LETTERS):
+        raise QuizUnavailableError("The system could not construct five coherent MCQ options.")
     shift = int(hashlib.sha256(seed.encode("utf-8", errors="replace")).hexdigest()[:2], 16) % len(selected)
     selected = selected[shift:] + selected[:shift]
     return selected, selected.index(answer)
@@ -1431,7 +1433,7 @@ def _relation_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) ->
     # by the definition/fact MCQ generators, not treated as term labels.
     if not (_meaningful_term(chosen_label, allow_lowercase=True) or chosen_label.casefold().startswith("use as ")):
         return None
-    if overlap(chosen) < 0.18:
+    if chosen_label.casefold() in {"features", "properties", "functions"} or overlap(chosen) < 0.18:
         return None
     details = [clean_text(item).rstrip(".") for item in chosen.get("details") or [] if _detail_quality(item)]
     if not details:
@@ -1533,7 +1535,28 @@ def _term_definition_mcq(focus: FocusFact, chunks: list[dict[str, Any]], terms: 
     try:
         options, correct_index = _shuffle_options([answer, *candidates], answer, focus.fact_key)
     except QuizUnavailableError:
-        return None
+        # A short passage may define one concept without providing four
+        # competing definitions. Ask for the term using the chapter glossary.
+        label = _matching_term(term)
+        if not label or not re.search(rf"(?<!\w){re.escape(label)}\s+(?:is|are)\s+{re.escape(answer.rstrip('.'))}", focus.text, re.I):
+            return None
+        labels = [_matching_term(item.get("term")) for item in terms
+                  if float(item.get("relevance", 0)) > 0 and _usable_definition(item.get("definition"))]
+        alternatives = [item for item in labels if item and _mcq_option_quality(item)
+                        and item.casefold() not in answer.casefold() and label.casefold() not in item.casefold()]
+        try:
+            options, correct_index = _shuffle_options([label, *alternatives], label, focus.fact_key)
+        except QuizUnavailableError:
+            return None
+        description = clean_text(chosen.get("definition")).rstrip(".")
+        if re.match(r"^(?:a|an|the)\s", description, re.I):
+            question = f"Which term refers to {article_lower(description)}?"
+        elif description.startswith("designed to "):
+            question = f"Which system is {description}?"
+        else:
+            return None
+        return {"type": "mcq", "question": question,
+                "options": options, "correct_index": correct_index, "explanation": focus.text}
     return {
         "type": "mcq",
         "question": (
@@ -1559,7 +1582,7 @@ def _mcq_statement(value: object) -> bool:
 
 
 def _fact_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) -> dict[str, Any]:
-    """A single subject, one supported fact and three bounded contradictions.
+    """A single subject, one supported fact and four bounded contradictions.
 
     Unrelated true facts are not distractors: their vocabulary gives the answer
     away, while a section-location stem tests document recall instead of knowledge.
@@ -1605,6 +1628,16 @@ def _fact_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) -> dic
         raise QuizUnavailableError("The selected MCQ fact does not name a standalone subject.")
     if not subject_is_specific or not usable_concept(subject):
         raise QuizUnavailableError("The selected MCQ fact does not name a specific concept.")
+    # A list following a count would give the answer away. Leave it in the
+    # explanation and ask about the stated count instead.
+    count = re.match(r"^(.{2,60}?) consists of (\d{1,3}) ([a-zA-Z -]+s):", answer, re.I)
+    if count and int(count[2]) >= 2:
+        total, units = int(count[2]), count[3]
+        start = max(2, total - 2)
+        choices = [f"{n} {units}" for n in range(start, start + len(MCQ_LETTERS))]
+        options, correct_index = _shuffle_options(choices, f"{total} {units}", focus.fact_key)
+        return {"type": "mcq", "question": f"How many {units} does {count[1]} have?",
+                "options": options, "correct_index": correct_index, "explanation": answer}
     distractors = []
     for match in re.finditer(r"(?<![A-Za-z])\d+(?:\.\d+)?", answer):
         raw = match.group(0)
@@ -1620,7 +1653,7 @@ def _fact_mcq(focus: FocusFact, chunks: list[dict[str, Any]], topic: str) -> dic
     candidate = _false_variant(answer, focus.fact_key)
     if candidate and _bounded_false_contradiction(candidate, answer):
         distractors.append(candidate)
-    options, correct_index = _shuffle_options([answer, *distractors], answer, focus.fact_key, minimum=2)
+    options, correct_index = _shuffle_options([answer, *distractors], answer, focus.fact_key)
     return {"type": "mcq", "question": f"Which statement correctly describes {subject}?",
             "options": options, "correct_index": correct_index, "explanation": explanation}
 
@@ -2250,7 +2283,7 @@ def generation_prompt(
     tf_index = 0 if true_false_correct_index not in {0, 1} else int(true_false_correct_index)
     schemas = {
         "true_false": f'{{"type":"true_false","question":"...","options":["True","False"],"correct_index":{tf_index},"explanation":"..."}}',
-        "mcq": '{"type":"mcq","question":"...","options":["...","...","...","..."],"correct_indices":[0],"explanation":"..."}',
+        "mcq": '{"type":"mcq","question":"...","options":["...","...","...","...","..."],"correct_indices":[0],"explanation":"..."}',
         "matching": '{"type":"matching","question":"...","pairs":[{"term":"...","definition":"..."},{"term":"...","definition":"..."},{"term":"...","definition":"..."}],"explanation":"..."}',
         "fill_blank": '{"type":"fill_blank","question":"... _____ ...","answer":"one to three words","explanation":"..."}',
         "short_answer": '{"type":"short_answer","question":"...","key_points":["..."],"reference":"complete grounded answer covering every key point","explanation":"complete note-based explanation covering every key point"}',
@@ -2275,11 +2308,11 @@ def generation_prompt(
             "Use a scenario only when the references support the inference. "
             "A learner must be able to answer without knowing the chapter title or which slide a sentence appears on. "
             "Do not turn a sentence into a blank and do not use the stem 'Which course-note term correctly completes this statement?'. "
-            "The correct option must be an exact contiguous phrase copied from the FOCUS FACT, without an added prefix or paraphrase. "
+            "Each correct option must be directly supported by the supplied references. At least one must test the FOCUS FACT. "
             "Make all options competing claims about the SAME property, objective, or relationship. For each distractor, a supplied fact must explicitly rule it out. "
             "Do not use a narrower algorithm or implementation that could achieve the correct option, or a fact merely taken from a different section. "
             "Prefer a single factual claim with clearly incompatible variations; absence from the notes is not proof that a distractor is false. "
-            "All four options must be meaningful and parallel in grammatical form. Never use headings, labels, isolated generic words, "
+            "Provide exactly five distinct options (A–E). All five must be meaningful and parallel in grammatical form. Never use headings, labels, isolated generic words, "
             "questions, or fragments such as 'Class discussions: What' or 'Use'. Every index in correct_indices must answer the question; every other option must be clearly incorrect for that same subject. "
             "If the source contains damaged equation text, use a concise plain-English relationship directly supported by the "
             "readable references; never copy broken mathematical notation or guess missing symbols. "
@@ -2430,6 +2463,8 @@ def generate_quiz(
                 citations = [citation(focus.chunk, focus.text)]
             stage = "grounding"
             validate_grounding(quiz, chunks, terms, focus)
+            if skip_key(quiz) in _used(history, "skipped"):
+                raise QuizValidationError("This question was already skipped.")
             source = "coze_quiz_agent"
         except (CozeTransportError, QuizUnavailableError, QuizValidationError, ValueError) as exc:
             # Never log exception text, prompts, answers, headers or tracebacks.
@@ -2456,6 +2491,8 @@ def generate_quiz(
             focus = _alternate_fill_blank_focus(focus, chunks, terms, history, topic)
             quiz, citations = local_quiz(quiz_type, focus, chunks, terms, topic)
         validate_grounding(quiz, chunks, terms, focus)
+        if skip_key(quiz) in _used(history, "skipped"):
+            raise QuizUnavailableError("No different question could be generated from these notes.")
     if source != "coze_quiz_agent":
         evidence_package = build_generation_evidence(focus, chunks, terms, full_context=True)
     question_key = f"Q-{fingerprint(quiz.get('question'))}"

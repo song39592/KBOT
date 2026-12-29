@@ -34,9 +34,11 @@ def transition(current: object, is_correct: bool) -> FlowTransition:
     return FlowTransition(active, next_type, False, True)
 
 
-def skip_transition(current: object) -> FlowTransition:
-    """Advance one audited step without grading an answer."""
+def skip_transition(current: object, *, replace_question: bool = False) -> FlowTransition:
+    """Replace an unanswered question. Only exhausted recovery skips a stage."""
     active = current_type(current)
+    if replace_question:
+        return FlowTransition(active, active, False, False)
     if active == "short_answer":
         return FlowTransition(active, None, True, True)
     index = QUIZ_TYPES.index(active)

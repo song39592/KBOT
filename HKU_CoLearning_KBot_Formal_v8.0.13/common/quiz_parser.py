@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import random
@@ -50,6 +51,24 @@ def quiz_has_slide_artifact(quiz: dict[str, Any]) -> bool:
 
 def option_identity(value: object) -> str:
     return re.sub(r"[\s.!?;,:]+$", "", clean_text(value).casefold())
+
+
+MCQ_LETTERS = "ABCDE"
+
+
+def valid_mcq_options(options: object) -> bool:
+    if not isinstance(options, list) or len(options) != len(MCQ_LETTERS):
+        return False
+    identities = {option_identity(value) for value in options if isinstance(value, str)}
+    return "" not in identities and len(identities) == len(MCQ_LETTERS)
+
+
+def skip_key(quiz: dict[str, Any]) -> str:
+    """Identify the visible question even if its database ID or option order changes."""
+    parts = [quiz.get("type"), option_identity(quiz.get("question"))]
+    if quiz.get("type") == "matching":
+        parts.extend(sorted(option_identity(item) for item in quiz.get("left", [])))
+    return "skip-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def _true_false_index(value: object) -> int | None:
@@ -235,9 +254,9 @@ def normalize_quiz(raw: str | dict[str, Any] | list[Any], expected_type: str, sh
         return {"type": expected, "question": question, "options": options, "correct_index": correct, "explanation": explanation}
 
     if expected == "mcq":
-        options = [clean_text(item) for item in _list(_first(payload, "options", "choices", "answers", "items")) if clean_text(item)]
-        if not 2 <= len(options) <= 5 or len({option_identity(item) for item in options}) != len(options):
-            raise QuizValidationError("MCQ must contain two to five distinct options.")
+        options = [clean_text(item) for item in _list(_first(payload, "options", "choices", "answers", "items"))]
+        if not valid_mcq_options(options):
+            raise QuizValidationError("MCQ must contain exactly five distinct options (A–E).")
         if "correct_indices" in payload:
             try:
                 indices = correct_indices({"options": options, "correct_indices": payload["correct_indices"]})
