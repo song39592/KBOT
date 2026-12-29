@@ -26,7 +26,7 @@ The Questions sheet uses:
 
 `question_id, question_type, topic, question, option_A, option_B, option_C, option_D, option_E, correct_answer, explanation`
 
-TF: type `TF`, answer TRUE/FALSE, empty options. Excel Boolean cells are accepted. MCQ: type `MCQ`, at least two distinct nonempty options, one existing answer letter A–E (e.g. `B`) or multiple comma-separated letters (e.g. `A,C`). E remains optional; the system never automatically adds an option. Multiple-answer MCQs show checkboxes, require at least one selection, and award 100 only for the exact correct set, otherwise 0. Existing single-answer questions retain radio buttons. Duplicate letters and letters for missing options are rejected.
+TF: type `TF`, answer TRUE/FALSE, empty options. Excel Boolean cells are accepted. MCQ: type `MCQ`, all five distinct options A–E filled in, one existing answer letter A–E (e.g. `B`) or multiple comma-separated letters (e.g. `A,C`). Rows with fewer than five options are rejected at import, and earlier imports with fewer than five options are no longer served to students. Add the missing options and import them again under a new question_id. Multiple-answer MCQs show checkboxes, require at least one selection, and award 100 only for the exact correct set, otherwise 0. Existing single-answer questions retain radio buttons. Duplicate letters and letters for missing options are rejected.
 
 Each imported row now provides **Review / correct explanation**. Changes apply only to future attempts. Missing or apparently unrelated explanations receive advisory warnings; teachers must verify their accuracy.
 

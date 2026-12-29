@@ -183,8 +183,8 @@ function resultCard(result) {
       review.options.forEach((option) => {
         const item = makeNode("li", undefined, `${option.is_correct ? "answer-option-correct " : ""}${option.is_selected ? "answer-option-selected" : ""}`.trim());
         item.append(makeNode("span", `${option.label}. `, "answer-option-label"), document.createTextNode(option.text || ""));
-        if (option.is_correct) item.append(makeNode("span", "Correct", "answer-option-tag"));
-        if (option.is_selected) item.append(makeNode("span", "Your choice", "answer-option-tag"));
+        if (option.is_correct) item.append(makeNode("span", option.is_selected ? "Correct" : "Missed", "answer-option-tag"));
+        if (option.is_selected) item.append(makeNode("span", option.is_correct ? "Your choice" : "Incorrect selection", "answer-option-tag"));
         options.append(item);
       });
       reviewBlock.append(options);
@@ -264,12 +264,12 @@ function setupExercise(quizType, autoGenerate = false, fixedTopic = "") {
     const retry = makeNode("button", "Retry generation", "btn-secondary");
     retry.type = "button";
     retry.addEventListener("click", generateQuestion);
-    const skip = makeNode("button", `Skip unavailable ${document.body.dataset.quizLabel || quizType}`, "btn-secondary");
+    const skip = makeNode("button", "Skip this question", "btn-secondary");
     skip.type = "button";
     skip.addEventListener("click", async () => {
       retry.disabled = true;
       skip.disabled = true;
-      status.textContent = "Recording the unavailable stage and continuing…";
+      status.textContent = "Getting another question…";
       status.className = "status-message";
       try {
         const result = await api("/api/exercise/skip", {
@@ -323,7 +323,7 @@ function setupExercise(quizType, autoGenerate = false, fixedTopic = "") {
         if (working) return;
         const submit = form.querySelector('button[type="submit"]');
         const answer = readStudentAnswer(form, quiz);
-        // An empty submission advances without grading. Index 0 is a valid choice.
+        // An empty submission requests a replacement without grading. Index 0 is a valid choice.
         const blank = Array.isArray(answer)
           ? answer.every(value => value === null)
           : !String(answer ?? "").trim();
@@ -332,7 +332,7 @@ function setupExercise(quizType, autoGenerate = false, fixedTopic = "") {
           generate.disabled = true;
           const controls = Array.from(form.elements);
           controls.forEach(control => { control.disabled = true; });
-          status.textContent = "Skipping without grading…";
+          status.textContent = "Getting another question of the same type…";
           status.className = "status-message";
           try {
             const result = await api("/api/exercise/skip", {

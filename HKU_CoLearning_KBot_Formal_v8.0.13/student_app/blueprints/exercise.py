@@ -19,7 +19,7 @@ from common.question_verification.protocol import SUPPORTED_TYPES, CONTENT_NOTIC
 from common.question_verification.gate import verified_draft as _verified_draft, run_verification, save_verification
 from common.question_bank import pick_question
 from common.quiz_engine import QUIZ_TYPES, QuizUnavailableError, generate_quiz
-from common.quiz_parser import QuizValidationError, quiz_has_slide_artifact
+from common.quiz_parser import QuizValidationError, quiz_has_slide_artifact, skip_key, valid_mcq_options
 from common.quiz_flow import current_type as normalize_flow_type, request_matches_current, skip_transition, transition
 from student_app.services import agent_router, knowledge_client
 
@@ -78,6 +78,8 @@ def _history(record: QuizSession) -> dict[str, list]:
         "pages": _loads(record.used_pages_json, []),
         "facts": _loads(record.used_facts_json, []),
         "fingerprints": _loads(record.used_fingerprints_json, []),
+        "skipped": [item["skip_key"] for item in _loads(record.skipped_types_json, [])
+                    if isinstance(item, dict) and item.get("skip_key")],
     }
 
 
@@ -88,6 +90,8 @@ def _run_verification(generated, request_id):
 def _has_saved_quiz(record: QuizSession, quiz_type: str | None = None) -> bool:
     draft = _loads(record.current_quiz_json, {})
     if not isinstance(draft, dict) or not draft.get("quiz_id") or not isinstance(draft.get("quiz"), dict):
+        return False
+    if draft.get("quiz_type") == "mcq" and not valid_mcq_options(draft["quiz"].get("options")):
         return False
     if quiz_has_slide_artifact(draft["quiz"]):
         return False
@@ -366,7 +370,7 @@ def _generate_with_recovery(
         pass_started = time.perf_counter()
         search_history = history
         if recovery:
-            search_history = {"knowledge": [], "chunks": [], "pages": [], "facts": [], "fingerprints": history.get("fingerprints", [])}
+            search_history = {**history, "knowledge": [], "chunks": [], "pages": [], "facts": []}
         elif quiz_type == "short_answer":
             search_history = {**history, "knowledge": [], "chunks": [], "pages": []}
 
@@ -533,7 +537,7 @@ def quiz_page(quiz_type: str):
         chapter=session.get("chapter_label", ""),
         topic=topic,
         topic_locked=bool(topic),
-        auto_generate=bool(topic and request.args.get("autogenerate") == "1"),
+        auto_generate=request.args.get("autogenerate") == "1",
     )
 
 
@@ -643,12 +647,13 @@ def generate_action():
     record_id = record.id
     history = _history(record)
 
+    excluded = history["fingerprints"] + history["skipped"]
     # Prefer teacher question bank (Excel BankQuestion, then reserved JSON bank).
     bank_hit = pick_question(
         chapter_id,
         current,
         topic,
-        history.get("fingerprints", []),
+        excluded,
         chapter_label=chapter_label,
     )
     if bank_hit is not None:
@@ -682,7 +687,7 @@ def generate_action():
                 chapter_id,
                 current,
                 "",
-                history.get("fingerprints", []),
+                excluded,
                 chapter_label=chapter_label,
             )
             if fallback_hit is not None:
@@ -724,7 +729,7 @@ def generate_action():
             "can_skip": bool(topic_evidence),
         }
         if topic_evidence:
-            payload["recovery_hint"] = "The server already retried with reusable course evidence. You can skip this unavailable type and continue."
+            payload["recovery_hint"] = "The server already retried with reusable course evidence. You can skip this question to try another one of the same type."
         return jsonify(payload), 409
     except Exception:
         record = _release_generation_claim(record_id, marker_raw)
@@ -743,7 +748,7 @@ def generate_action():
             "current_type": current,
             "failure_count": failure_count,
             "can_skip": True,
-            "recovery_hint": "You can skip this unavailable type and continue the server-controlled flow.",
+            "recovery_hint": "You can skip this question to try another one of the same type.",
         }), 422
 
     verification_id = None
@@ -869,7 +874,7 @@ def skip_stage():
     if not isinstance(skipped, list):
         skipped = []
     skipped.append({
-        **({"quiz_id": active["quiz_id"]} if voluntary else {}),
+        **({"quiz_id": active["quiz_id"], "skip_key": skip_key(active["quiz"])} if voluntary else {}),
         "quiz_type": current,
         "topic": topic,
         "reason": str(failure.get("reason") or "Generation unavailable")[:500],
@@ -883,7 +888,14 @@ def skip_stage():
     else:
         session.pop("quiz_topic", None)
 
-    flow = skip_transition(current)
+    # Stay on the same type. Only the third generation failure skipped in a row
+    # moves the learner on, so a type these notes cannot support never traps them.
+    unavailable = 0
+    for item in reversed(skipped):
+        if not isinstance(item, dict) or item.get("quiz_type") != current or item.get("quiz_id"):
+            break
+        unavailable += 1
+    flow = skip_transition(current, replace_question=voluntary or unavailable < 3)
     if flow.completed:
         session["quiz_complete"] = True
     else:
@@ -895,7 +907,7 @@ def skip_stage():
         else url_for("exercise.quiz_page", quiz_type=flow.next_type, autogenerate=1)
     )
     current_app.logger.warning(
-        "Exercise stage skipped voluntary=%s session=%s type=%s topic=%r next=%s",
+        "Exercise skip voluntary=%s session=%s type=%s topic=%r next=%s",
         voluntary, record.id, current, topic, flow.next_type,
     )
     return jsonify({
@@ -980,7 +992,7 @@ def submit_action():
                 "error": "This saved question could not be graded safely after local recovery.",
                 "current_type": current,
                 "can_skip": True,
-                "recovery_hint": "You can retry question generation or skip this unavailable type and continue.",
+                "recovery_hint": "You can retry question generation or skip to another question of the same type.",
             }), 422
 
     now = dt.datetime.now(dt.UTC).replace(tzinfo=None, microsecond=0)
@@ -1056,6 +1068,8 @@ def submit_action():
         "feedback": result["reasoning"],
         "key_point_results": result.get("key_point_results", []),
         "pair_feedback": result.get("pair_feedback", []),
+        "missing_answers": result.get("missing_answers", []),
+        "extra_answers": result.get("extra_answers", []),
         "correct_answer": result["correct_answer"],
         "explanation": quiz.get("explanation", ""),
         "citations": draft["citations"],

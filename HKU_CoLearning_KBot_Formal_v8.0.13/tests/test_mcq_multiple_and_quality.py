@@ -23,7 +23,7 @@ from teacher_app.kahoot_export import eligible_questions
 from tests.test_http_integration import register
 
 MULTI = ['WEB1', 'MCQ', 'Web', 'Which protocols transfer web content? Select all correct answers.',
-         'HTTP', 'SMTP', 'HTTPS', 'DNS', '', 'A,C', 'HTTP and HTTPS transfer web content. SMTP sends email; DNS resolves names.']
+         'HTTP', 'SMTP', 'HTTPS', 'DNS', 'SSH', 'A,C', 'HTTP and HTTPS transfer web content. SMTP sends email; DNS resolves names.']
 TF = ['TF1', 'TF', 'Web', 'HTTP transfers web content.', '', '', '', '', '', 'TRUE', 'HTTP transfers web content.']
 
 
@@ -49,13 +49,41 @@ def test_multiple_answer_notations_are_canonical_and_fit_mysql(value):
     assert len(questions[0]['correct_answer']) <= 8
 
 
-@pytest.mark.parametrize('value', ['A,A', 'A,A,C', 'A,F', 'A,E', '', 'A/ C', '=A,C', 'all', '1,3'])
+@pytest.mark.parametrize('value', ['A,A', 'A,A,C', 'A,F', '', 'A/ C', '=A,C', 'all', '1,3'])
 def test_invalid_multi_answer_keys_are_rejected(value):
     row = MULTI.copy()
     row[9] = value
     questions, errors = parse_workbook(workbook([row]))
     assert not questions
     assert errors and errors[0]['row'] == 2
+
+
+@pytest.mark.parametrize('missing', [(8,), (7, 8), (6, 7, 8)])
+def test_mcq_import_requires_all_five_options(missing):
+    row = MULTI.copy()
+    row[9] = 'A'
+    for column in missing:
+        row[column] = ''
+    questions, errors = parse_workbook(workbook([row]))
+    assert not questions and 'all five options' in errors[0]['errors'][0]
+
+
+@pytest.mark.parametrize('answer,canonical', [('E', 'E'), ('B', 'B'), ('A,C', 'AC'), ('a, c, e', 'ACE')])
+def test_single_and_multiple_answers_share_the_mcq_type(answer, canonical):
+    row = MULTI.copy()
+    row[9] = answer
+    questions, errors = parse_workbook(workbook([row]))
+    assert not errors and questions[0]['correct_answer'] == canonical
+
+
+@pytest.mark.parametrize('correct,expected', [(4, '4'), (0, '1')])
+def test_kahoot_export_keeps_the_correct_answer_of_a_five_option_question(correct, expected):
+    options = ['HTTP', 'SMTP', 'FTP', 'DNS', 'SSH']
+    record = SimpleNamespace(question_type='mcq', question='Which one?', correct_answer=options[correct], ai_feedback='',
+        options_or_pairs=json.dumps({'type': 'mcq', 'options': options, 'correct_index': correct}))
+    exported, = eligible_questions([record])
+    assert len(exported['options']) == 4 and exported['correct'] == expected
+    assert exported['options'][int(expected) - 1] == options[correct]
 
 
 def test_five_answers_fit_existing_column():
@@ -222,7 +250,7 @@ def test_agent_multiple_correct_indices_are_normalised_and_grounded():
     note = 'HTTP transfers web content. HTTPS transfers encrypted web content.'
     chunk = {'text': note}
     quiz = normalize_quiz({'type': 'mcq', 'question': 'Which statements describe web content transfer? Select all correct answers.',
-        'options': ['HTTP transfers web content.', 'HTTPS transfers encrypted web content.', 'SMTP sends web content.', 'DNS transfers encrypted web content.'],
+        'options': ['HTTP transfers web content.', 'HTTPS transfers encrypted web content.', 'SMTP sends web content.', 'DNS transfers encrypted web content.', 'SSH sends web content.'],
         'correct_indices': [0, 1], 'explanation': note}, 'mcq')
     validate_grounding(quiz, [chunk], [], FocusFact(note, 'f1', chunk))
     assert grade_objective(quiz, [1, 0])['score'] == 100
@@ -390,11 +418,11 @@ def test_local_mcq_distractors_share_the_assessed_subject():
     quiz, _ = local_quiz('mcq', FocusFact(fact, 'f1', chunk), [chunk], [], 'GPS')
     assert 'course-note section' not in quiz['question']
     assert all('GPS receiver' in option for option in quiz['options'])
-    assert len(quiz['options']) == 4
+    assert len(quiz['options']) == 5
     validate_grounding(quiz, [chunk], [], FocusFact(fact, 'f1', chunk))
 
 
-def test_local_mcq_expands_rate_of_change_with_its_named_measurement():
+def test_local_mcq_never_falls_back_to_two_options():
     movement = (
         'The centroid value of spectrum (MNF) progressively moves towards the lower '
         'frequency values demonstrating myoelectric manifestations of muscle fatigue.'
@@ -409,12 +437,9 @@ def test_local_mcq_expands_rate_of_change_with_its_named_measurement():
         ],
     }
 
-    quiz, _ = local_quiz('mcq', FocusFact(rate, 'mnf-rate', chunk), [chunk], [], chunk['section'])
-
-    assert 'rate of change of the centroid value of spectrum (MNF)' in quiz['question']
-    assert movement in quiz['explanation']
-    assert rate in quiz['explanation']
-    validate_grounding(quiz, [chunk], [], FocusFact(rate, 'mnf-rate', chunk))
+    # Only one bounded contradiction exists, so no five-option MCQ is possible.
+    with pytest.raises(QuizUnavailableError, match='five coherent'):
+        local_quiz('mcq', FocusFact(rate, 'mnf-rate', chunk), [chunk], [], chunk['section'])
 
 
 def test_grounding_rejects_vague_rate_of_change_stem():

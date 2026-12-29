@@ -363,7 +363,7 @@ def test_blank_topic_bank_fallback_is_only_for_current_type(knowledge_server, re
         db.session.add(BankQuestion(
             owner_id=owner_id, course=chapter_id, question_id="MCQ-BLANK-TOPIC",
             question_type="MCQ", topic="", question="Which technology provides positioning?",
-            options={"A": "GPS", "B": "GSM", "C": "Bluetooth", "D": "Wi-Fi"},
+            options={"A": "GPS", "B": "GSM", "C": "Bluetooth", "D": "Wi-Fi", "E": "NFC"},
             correct_answer="A", explanation="GPS provides satellite positioning.",
             source="teacher_upload",
         ))

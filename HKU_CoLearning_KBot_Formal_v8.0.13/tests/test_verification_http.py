@@ -59,7 +59,7 @@ def test_verification_over_real_http_preserves_private_boundary(monkeypatch, tmp
     focus=FocusFact(chunk["text"],"f1",chunk)
     quiz_type = "mcq" if kind == "mcq_multiple" else kind
     quiz={"type":quiz_type,"question":chunk["text"] if kind=="true_false" else "Which properties are stated?",
-          "options":["True","False"] if kind=="true_false" else ["Coefficients may change.","Fixed forever.","Time may vary.","No time."],
+          "options":["True","False"] if kind=="true_false" else ["Coefficients may change.","Fixed forever.","Time may vary.","No time.","Never varies."],
           "correct_index":0,"explanation":"PRIVATE GENERATOR EXPLANATION"}
     if kind == "mcq_multiple":
         quiz.pop("correct_index")

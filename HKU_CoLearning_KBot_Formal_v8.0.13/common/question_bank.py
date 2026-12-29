@@ -24,7 +24,7 @@ from openpyxl import load_workbook
 from common.question_bank_extended import QUESTION_HEADERS, parse_extended
 from sqlalchemy import or_
 
-from common.quiz_parser import quiz_has_slide_artifact
+from common.quiz_parser import MCQ_LETTERS, quiz_has_slide_artifact, skip_key, valid_mcq_options
 from common.models import BankQuestion, TeacherQuestionBankItem, db
 from common.mcq_answers import answer_letters, correct_indices
 
@@ -81,7 +81,7 @@ def parse_workbook(content):
             for field, limit in [("question_id", 80), ("topic", 256), ("question", 10000), ("explanation", 10000)]:
                 if len(row[field]) > limit:
                     issues.append(f"{field} exceeds {limit} characters.")
-            if any(len(row["option_" + k]) > 10000 for k in "ABCDE"):
+            if any(len(row["option_" + k]) > 10000 for k in MCQ_LETTERS):
                 issues.append("An option exceeds 10000 characters.")
             if not row["question_id"] or not row["question"]:
                 issues.append("question_id and question are required.")
@@ -91,21 +91,21 @@ def parse_workbook(content):
             seen.add(key)
             kind = row["question_type"].upper()
             answer = row["correct_answer"].upper()
-            options = {k: row["option_" + k] for k in "ABCDE" if row["option_" + k]}
+            options = {k: row["option_" + k] for k in MCQ_LETTERS if row["option_" + k]}
             if kind == "TF":
                 if answer not in ("TRUE", "FALSE"):
                     issues.append("TF answer must be TRUE or FALSE.")
                 if options:
                     issues.append("Leave option columns empty for TF.")
             elif kind == "MCQ":
-                if len(options) < 2:
-                    issues.append("MCQ requires at least two options.")
+                if len(options) != len(MCQ_LETTERS):
+                    issues.append("MCQ requires all five options. Fill in option_A through option_E.")
+                elif not valid_mcq_options(list(options.values())):
+                    issues.append("Duplicate option text or punctuation-only options are not accepted.")
                 try:
                     answer = "".join(answer_letters(answer, options))
                 except ValueError as exc:
                     issues.append(str(exc))
-                if len({v.casefold() for v in options.values()}) != len(options):
-                    issues.append("Duplicate option text is not accepted.")
             else:
                 issues.append("question_type must be TF or MCQ.")
             if issues:
@@ -194,8 +194,9 @@ def quiz_from_bank_question(row: BankQuestion) -> dict[str, Any] | None:
         }
     if kind == "MCQ":
         raw_options = row.options if isinstance(row.options, dict) else {}
-        letters = [letter for letter in "ABCDE" if str(raw_options.get(letter) or "").strip()]
-        if len(letters) < 2:
+        letters = MCQ_LETTERS
+        options = [str(raw_options.get(letter) or "").strip() for letter in letters]
+        if not valid_mcq_options(options):
             return None
         answer = str(row.correct_answer or "").strip().upper()
         try:
@@ -206,7 +207,7 @@ def quiz_from_bank_question(row: BankQuestion) -> dict[str, Any] | None:
         return {
             "type": "mcq",
             "question": question,
-            "options": [str(raw_options[letter]).strip() for letter in letters],
+            "options": options,
             **key,
             "explanation": explanation,
         }
@@ -230,6 +231,8 @@ def quiz_payload_from_item(item: TeacherQuestionBankItem) -> dict[str, Any] | No
         if key in payload:
             quiz[key] = payload[key]
     quiz_type = quiz["type"]
+    if quiz_type == "mcq" and not valid_mcq_options(quiz.get("options")):
+        return None
     if quiz_type in {"true_false", "mcq"} and not quiz.get("options"):
         return None
     if quiz_type in {"mcq", "true_false"}:
@@ -374,6 +377,7 @@ def pick_question(
         hit = _hit_from_legacy_item(row, quiz_type)
         if hit and hit["fingerprint"] not in used:
             hits.append(hit)
+    hits = [hit for hit in hits if skip_key(hit["quiz"]) not in used]
     if not hits:
         return None
     chosen = max(hits, key=lambda hit: _topic_rank(topic, hit)) if _topic_key(topic) else random.choice(hits)

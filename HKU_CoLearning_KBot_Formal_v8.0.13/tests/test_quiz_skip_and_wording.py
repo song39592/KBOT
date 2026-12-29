@@ -23,7 +23,8 @@ def start(app, kind, *, failed=False):
             record.generation_failures_json = json.dumps({kind: {"skippable": True}})
         else:
             record.current_quiz_json = json.dumps({"quiz_id": "q", "quiz_type": kind,
-                "quiz": {"type": kind, "question": "How does GPS determine position?"}})
+                "quiz": {"type": kind, "question": "How does GPS determine position?",
+                         **({"options": list("ABCDE")} if kind == "mcq" else {})}})
         db.session.add(record)
         db.session.commit()
     return client
@@ -36,11 +37,8 @@ def test_voluntary_skip(app, kind):
     response = client.post("/api/exercise/skip", json=payload)
     assert response.status_code == 200
     data = response.get_json()
-    if kind == "short_answer":
-        assert data["completed"] and "/history" in data["redirect"]
-    else:
-        assert data["next_type"] == QUIZ_TYPES[QUIZ_TYPES.index(kind) + 1]
-        assert "autogenerate=1" in data["redirect"]
+    assert data["next_type"] == kind and not data["completed"]
+    assert data["redirect"].endswith(f"{kind}?autogenerate=1")
     with client.session_transaction() as state:
         assert state["quiz_topic"] == "GPS"
     assert client.post("/api/exercise/skip", json=payload).status_code == 409
@@ -61,9 +59,35 @@ def test_skip_requires_current_unanswered_draft(app):
     assert client.post("/api/exercise/skip", json={"quiz_type": "mcq", "quiz_id": "q"}).status_code == 200
 
 
-def test_unavailable_skip_still_works(app):
+def fail_again(app, kind):
+    with app.app_context():
+        record = db.session.get(QuizSession, "s")
+        record.generation_failures_json = json.dumps({kind: {"skippable": True}})
+        db.session.commit()
+
+
+@pytest.mark.parametrize("kind", QUIZ_TYPES)
+def test_failed_question_skip_stays_on_type_until_third_failure(app, kind):
+    client = start(app, kind, failed=True)
+    for _ in range(2):
+        data = client.post("/api/exercise/skip", json={"quiz_type": kind}).get_json()
+        assert data["next_type"] == kind and not data["completed"]
+        fail_again(app, kind)
+    data = client.post("/api/exercise/skip", json={"quiz_type": kind}).get_json()
+    if kind == "short_answer":
+        assert data["completed"] and "/history" in data["redirect"]
+    else:
+        assert data["next_type"] == QUIZ_TYPES[QUIZ_TYPES.index(kind) + 1]
+
+
+def test_a_served_question_resets_the_failure_count(app):
     client = start(app, "mcq", failed=True)
-    assert client.post("/api/exercise/skip", json={"quiz_type": "mcq"}).status_code == 200
+    with app.app_context():
+        record = db.session.get(QuizSession, "s")
+        record.skipped_types_json = json.dumps([
+            {"quiz_type": "mcq"}, {"quiz_type": "mcq"}, {"quiz_type": "mcq", "quiz_id": "q"}])
+        db.session.commit()
+    assert client.post("/api/exercise/skip", json={"quiz_type": "mcq"}).get_json()["next_type"] == "mcq"
 
 
 @pytest.mark.parametrize("stem", ["How does it work?", "Which signal is shown in the diagram below?",
