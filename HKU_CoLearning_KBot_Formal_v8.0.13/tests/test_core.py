@@ -20,7 +20,7 @@ from common.config import app_secret, database_url, env_bool, service_secret
 from common.grading_engine import grade_objective, grade_short_answer, local_semantic_grade, normalize_grading
 from common.json_recovery import parse_json_like
 from common.notes_engine import NOT_FOUND, answer_notes, local_notes_answer, normalize_notes
-from common.quiz_engine import FocusFact, QuizValidationError, generate_quiz, local_quiz, validate_grounding
+from common.quiz_engine import FocusFact, QuizUnavailableError, QuizValidationError, generate_quiz, local_quiz, validate_grounding
 from common.quiz_flow import request_matches_current, skip_transition, transition
 from common.quiz_parser import normalize_quiz
 from common.schema_compat import ensure_legacy_schema
@@ -126,7 +126,7 @@ class QuizParserTests(unittest.TestCase):
     def test_five_complete_shapes(self):
         shapes = {
             "true_false": {"type": "true_false", "question": "A grounded statement.", "correct_index": "0"},
-            "mcq": {"type": "mcq", "question": "Q", "options": ["A", "B", "C", "D"], "correct_index": "2"},
+            "mcq": {"type": "mcq", "question": "Q", "options": ["A", "B", "C", "D", "E"], "correct_index": "2"},
             "matching": {"type": "matching", "p": [["A", "Definition A"], ["B", "Definition B"]]},
             "fill_blank": {"type": "fill_blank", "question": "_____ is used.", "answer": "GPS"},
             "short_answer": {"type": "short_answer", "question": "Explain GPS.", "reference": "A grounded answer."},
@@ -558,7 +558,7 @@ class RealPdfKnowledgeTests(unittest.TestCase):
         self.assertEqual(generated.generation_source, "local_fallback")
         self.assertNotIn("correctly completes this statement", generated.quiz["question"].casefold())
         self.assertTrue(generated.quiz["question"].endswith("?"))
-        self.assertEqual(len(generated.quiz["options"]), 4)
+        self.assertEqual(len(generated.quiz["options"]), 5)
         self.assertNotIn("Use", generated.quiz["options"])
         self.assertNotIn("Class discussions: What", generated.quiz["options"])
 
@@ -1069,7 +1069,7 @@ class RelaxedKnowledgeRuleTests(unittest.TestCase):
         with self.assertRaises(QuizValidationError):
             validate_grounding(quiz, [chunk], [], focus)
 
-    def test_narrow_topic_local_mcq_uses_bounded_distractors_instead_of_unrelated_facts(self):
+    def test_narrow_topic_local_mcq_is_unavailable_instead_of_using_unrelated_facts(self):
         correct = "In building services, the lamp is the electrical component that produces light."
         focus_chunk = {
             "text": correct,
@@ -1091,15 +1091,9 @@ class RelaxedKnowledgeRuleTests(unittest.TestCase):
             ], 2)
         ]
         focus = FocusFact(correct, "lamp-definition", focus_chunk)
-        quiz, _citations = local_quiz(
-            "mcq", focus, [focus_chunk, *other_chunks], [], "definition of lamp"
-        )
-        self.assertEqual(len(quiz["options"]), 2)
-        self.assertIn(correct, quiz["options"])
-        self.assertIn("lamp", quiz["question"].casefold())
-        self.assertNotIn("course-note section", quiz["question"])
-        self.assertTrue(all("lamp" in option for option in quiz["options"]))
-        validate_grounding(quiz, [focus_chunk, *other_chunks], [], focus)
+        # Unrelated facts must not pad the list, and two options are not enough.
+        with self.assertRaises(QuizUnavailableError):
+            local_quiz("mcq", focus, [focus_chunk, *other_chunks], [], "definition of lamp")
 
     def test_notes_agent_may_answer_with_general_knowledge_without_citations(self):
         raw = json.dumps({

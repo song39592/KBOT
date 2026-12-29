@@ -48,7 +48,7 @@ def extract_options(raw: object, limit: int | None = None) -> list[str]:
     if not isinstance(options, list):
         return []
     cleaned = [_safe_text(option, limit) for option in options]
-    return [item for item in cleaned if item][:4]
+    return [item for item in cleaned if item][:5]
 
 
 def extract_correct_hint(raw: object) -> str | None:
@@ -60,7 +60,7 @@ def extract_correct_hint(raw: object) -> str | None:
             index = int(decoded["correct_index"])
         except (TypeError, ValueError):
             index = -1
-        if 0 <= index <= 3:
+        if 0 <= index <= 4:
             return str(index + 1)
     for key in ("correct_answer", "answer", "correct"):
         value = decoded.get(key)
@@ -94,23 +94,23 @@ def extract_options_from_feedback(raw: object, limit: int | None = None) -> list
         return []
     options: dict[str, str] = {}
     for line in text.splitlines():
-        match = re.match(r"^\s*([A-Da-d])[\.\)]\s+(.+?)\s*(?:\[(?:CORRECT|STUDENT SELECTED|CORRECT\s*;\s*STUDENT SELECTED|STUDENT SELECTED\s*;\s*CORRECT)\])?\s*$", line)
+        match = re.match(r"^\s*([A-Ea-e])[\.\)]\s+(.+?)\s*(?:\[(?:CORRECT|STUDENT SELECTED|CORRECT\s*;\s*STUDENT SELECTED|STUDENT SELECTED\s*;\s*CORRECT)\])?\s*$", line)
         if not match:
             continue
         option = re.sub(r"\s*\[(?:CORRECT|STUDENT SELECTED)(?:\s*;\s*(?:CORRECT|STUDENT SELECTED))*\]\s*$", "", match.group(2), flags=re.IGNORECASE)
         options[match.group(1).upper()] = _safe_text(option, limit)
-    ordered = [options[letter] for letter in "ABCD" if options.get(letter)]
-    return ordered[:4]
+    ordered = [options[letter] for letter in "ABCDE" if options.get(letter)]
+    return ordered
 
 
 def extract_correct_from_feedback(raw: object) -> str | None:
     text = str(raw or "")
     for line in text.splitlines():
-        match = re.match(r"^\s*Correct option:\s*([A-Da-d]|[1-4])(?:[\.\):\-]\s*(.*))?$", line, re.IGNORECASE)
+        match = re.match(r"^\s*Correct option:\s*([A-Ea-e]|[1-5])(?:[\.\):\-]\s*(.*))?$", line, re.IGNORECASE)
         if match:
             return match.group(1).upper()
     for line in text.splitlines():
-        match = re.match(r"^\s*([A-Da-d])[\.\)]\s+.+?\s*\[(?:CORRECT|CORRECT\s*;\s*STUDENT SELECTED|STUDENT SELECTED\s*;\s*CORRECT)\]\s*$", line, re.IGNORECASE)
+        match = re.match(r"^\s*([A-Ea-e])[\.\)]\s+.+?\s*\[(?:CORRECT|CORRECT\s*;\s*STUDENT SELECTED|STUDENT SELECTED\s*;\s*CORRECT)\]\s*$", line, re.IGNORECASE)
         if match:
             return match.group(1).upper()
     return None
@@ -150,13 +150,13 @@ def resolve_correct_answer(raw_answer: object, options: list[str]) -> str | None
         if target == _normalized_text(option):
             return str(index)
 
-    match = re.match(r"^\s*([A-Da-d]|[1-4])[\)\.\:\-]\s*", answer)
+    match = re.match(r"^\s*([A-Ea-e]|[1-5])[\)\.\:\-]\s*", answer)
     if match:
         token = match.group(1).upper()
-        return str(ord(token) - ord("A") + 1) if token in {"A", "B", "C", "D"} else token
-    if re.fullmatch(r"[A-Da-d]", answer):
+        return str(ord(token) - ord("A") + 1) if token in {"A", "B", "C", "D", "E"} else token
+    if re.fullmatch(r"[A-Ea-e]", answer):
         return str(ord(answer.upper()) - ord("A") + 1)
-    if re.fullmatch(r"[1-4]", answer):
+    if re.fullmatch(r"[1-5]", answer):
         return answer
     if answer == "0":
         return "1"
@@ -209,6 +209,13 @@ def eligible_questions(records: Iterable[Any]) -> list[dict[str, Any]]:
         # This keeps identical student attempts together while preserving
         # same-stem questions that have different options or correct answers.
         key = _question_fingerprint(kind, stem, raw_options, correct)
+        if len(raw_options) > 4:
+            # Kahoot accepts four answers. Keep the correct one and the first
+            # three distractors, in their original order.
+            answer = int(correct) - 1
+            kept = sorted([answer, *[i for i in range(len(raw_options)) if i != answer][:3]])
+            raw_options = [raw_options[i] for i in kept]
+            correct = str(kept.index(answer) + 1)
         options = ([_safe_text(option, 75) for option in raw_options] + ["", "", "", ""])[:4]
         questions.setdefault(key, {"stem": stem, "options": options, "correct": correct})
     return list(questions.values())

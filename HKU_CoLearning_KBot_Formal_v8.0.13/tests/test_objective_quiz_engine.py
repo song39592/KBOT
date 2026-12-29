@@ -153,7 +153,7 @@ def test_objective_http_flow_bank_first_feedback_and_draft_reuse(bank_app, monke
     with bank_app.app_context():
         owner = User.query.first()
         db.session.add(BankQuestion(owner_id=owner.id, course="ch1", question_id="mcq", question_type="MCQ",
-            topic="E-commerce", question="Which model connects businesses?", options={"A": "B2B", "B": "B2C"},
+            topic="E-commerce", question="Which model connects businesses?", options={"A": "B2B", "B": "B2C", "C": "C2C", "D": "C2B", "E": "B2G"},
             correct_answer="A", explanation="B2B connects businesses; B2C serves consumers."))
         row = BankQuestion(owner_id=owner.id, course="ch1", question_id="match", question_type="MATCH",
             topic="E-commerce", question="Match models to participants.", options={}, correct_answer="", explanation="Model participants differ.")

@@ -150,7 +150,7 @@ def template():
     sheet.title = "Questions"
     sheet.append(HEADERS)
     sheet.append(["TF001", "TF", "HTTP", "HTTP is stateless.", "", "", "", "", "", "TRUE", "HTTP itself does not retain session state."])
-    sheet.append(["MCQ001", "MCQ", "DNS", "Which protocol resolves domain names?", "HTTP", "DNS", "SMTP", "FTP", "", "B", "DNS resolves domain names."])
+    sheet.append(["MCQ001", "MCQ", "DNS", "Which protocol resolves domain names?", "HTTP", "DNS", "SMTP", "FTP", "SSH", "B", "DNS resolves domain names."])
     sheet["J1"].comment = Comment("MCQ: enter one letter (B) or multiple letters separated by commas (A,C). Select all correct choices; no partial credit. TF: TRUE or FALSE.", "KBot")
     sheet.freeze_panes = "A2"
     kind = request.args.get("type", "OBJECTIVE").upper()
@@ -159,7 +159,7 @@ def template():
     if kind == "OBJECTIVE":
         examples = book.create_sheet("Multi-answer example")
         examples.append(HEADERS)
-        examples.append(["MCQ_MULTI001", "MCQ", "Web protocols", "Which protocols are used for web content transfer? Select all correct answers.", "HTTP", "SMTP", "HTTPS", "DNS", "", "A,C", "HTTP and HTTPS transfer web content; SMTP sends email and DNS resolves names."])
+        examples.append(["MCQ_MULTI001", "MCQ", "Web protocols", "Which protocols are used for web content transfer? Select all correct answers.", "HTTP", "SMTP", "HTTPS", "DNS", "SSH", "A,C", "HTTP and HTTPS transfer web content; SMTP sends email and DNS resolves names."])
         examples["J1"].comment = Comment("Copy this row to Questions to import it. Example sheets are not imported.", "KBot")
     if kind != "OBJECTIVE":
         book.remove(sheet)

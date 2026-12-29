@@ -264,12 +264,12 @@ function setupExercise(quizType, autoGenerate = false, fixedTopic = "") {
     const retry = makeNode("button", "Retry generation", "btn-secondary");
     retry.type = "button";
     retry.addEventListener("click", generateQuestion);
-    const skip = makeNode("button", `Skip unavailable ${document.body.dataset.quizLabel || quizType}`, "btn-secondary");
+    const skip = makeNode("button", "Skip this question", "btn-secondary");
     skip.type = "button";
     skip.addEventListener("click", async () => {
       retry.disabled = true;
       skip.disabled = true;
-      status.textContent = "Recording the unavailable stage and continuing…";
+      status.textContent = "Getting another question…";
       status.className = "status-message";
       try {
         const result = await api("/api/exercise/skip", {

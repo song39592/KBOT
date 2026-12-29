@@ -9,10 +9,20 @@ from common.question_bank import HEADERS, parse_workbook
 from teacher_app.app import create_app
 
 TF = ['TF1','TF','HTTP','HTTP is stateless.','','','','','','TRUE','Protocol state.']
-MCQ = ['MC1','MCQ','DNS','Which resolves names?','HTTP','DNS','SMTP','FTP','','B','DNS resolves names.']
+MCQ = ['MC1','MCQ','DNS','Which resolves names?','HTTP','DNS','SMTP','FTP','SSH','B','DNS resolves names.']
+
+
+_built = {}
 
 
 def workbook(rows, headers=HEADERS):
+    # XLSX bytes contain timestamps, and confirmation needs the previewed bytes.
+    key = repr((rows, headers))
+    if key not in _built: _built[key] = build_workbook(rows, headers)
+    return _built[key]
+
+
+def build_workbook(rows, headers):
     book = Workbook(); sheet = book.active; sheet.append(headers)
     for row in rows: sheet.append(row)
     output = io.BytesIO(); book.save(output); book.close()
@@ -107,7 +117,7 @@ def test_confirmation_binds_file_and_course(client):
 
 
 def test_invalid_batch_does_not_import(client):
-    c,app=client;bad=MCQ.copy();bad[9]='E'
+    c,app=client;bad=MCQ.copy();bad[8]=''
     assert not preview_token(c,[TF,bad])
     assert upload(c,'confirm',[TF,bad]).status_code==400
     with app.app_context():assert BankQuestion.query.count()==0

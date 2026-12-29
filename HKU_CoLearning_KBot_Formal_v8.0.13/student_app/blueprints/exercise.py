@@ -729,7 +729,7 @@ def generate_action():
             "can_skip": bool(topic_evidence),
         }
         if topic_evidence:
-            payload["recovery_hint"] = "The server already retried with reusable course evidence. You can skip this unavailable type and continue."
+            payload["recovery_hint"] = "The server already retried with reusable course evidence. You can skip this question to try another one of the same type."
         return jsonify(payload), 409
     except Exception:
         record = _release_generation_claim(record_id, marker_raw)
@@ -748,7 +748,7 @@ def generate_action():
             "current_type": current,
             "failure_count": failure_count,
             "can_skip": True,
-            "recovery_hint": "You can skip this unavailable type and continue the server-controlled flow.",
+            "recovery_hint": "You can skip this question to try another one of the same type.",
         }), 422
 
     verification_id = None
@@ -888,7 +888,14 @@ def skip_stage():
     else:
         session.pop("quiz_topic", None)
 
-    flow = skip_transition(current, replace_question=voluntary)
+    # Stay on the same type. Only the third generation failure skipped in a row
+    # moves the learner on, so a type these notes cannot support never traps them.
+    unavailable = 0
+    for item in reversed(skipped):
+        if not isinstance(item, dict) or item.get("quiz_type") != current or item.get("quiz_id"):
+            break
+        unavailable += 1
+    flow = skip_transition(current, replace_question=voluntary or unavailable < 3)
     if flow.completed:
         session["quiz_complete"] = True
     else:
@@ -985,7 +992,7 @@ def submit_action():
                 "error": "This saved question could not be graded safely after local recovery.",
                 "current_type": current,
                 "can_skip": True,
-                "recovery_hint": "You can retry question generation or skip this unavailable type and continue.",
+                "recovery_hint": "You can retry question generation or skip to another question of the same type.",
             }), 422
 
     now = dt.datetime.now(dt.UTC).replace(tzinfo=None, microsecond=0)

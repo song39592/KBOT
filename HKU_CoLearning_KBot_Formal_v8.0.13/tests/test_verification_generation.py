@@ -60,9 +60,10 @@ def test_generation_fallback_diagnostics_hide_exception_payload(monkeypatch, cap
     assert "private_user" not in caplog.text
 
 
-def test_mcq_prompt_requests_verbatim_focus_answer_for_existing_grounding_gate():
+def test_mcq_prompt_requests_five_options_and_a_focus_fact_answer():
     quiz, package = sample()
     chunk = package["references"][0]
     focus = FocusFact(chunk["text"], "fact1", chunk)
     prompt = generation_prompt("mcq", "folds", focus, [chunk], [], {}, evidence_package=package)
-    assert "exact contiguous phrase copied from the FOCUS FACT" in prompt
+    assert "exactly five distinct options" in prompt
+    assert "At least one must test the FOCUS FACT" in prompt

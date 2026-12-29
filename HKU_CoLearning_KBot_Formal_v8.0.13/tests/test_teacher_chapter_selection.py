@@ -16,7 +16,7 @@ def workbook():
     book = Workbook()
     book.active.append(HEADERS)
     book.active.append(['TF1', 'TF', 'GPS', 'GPS provides positioning.', '', '', '', '', '', 'TRUE', 'Positioning.'])
-    book.active.append(['MC1', 'MCQ', 'DNS', 'Which resolves names?', 'HTTP', 'DNS', '', '', '', 'B', 'DNS resolves names.'])
+    book.active.append(['MC1', 'MCQ', 'DNS', 'Which resolves names?', 'HTTP', 'DNS', 'SMTP', 'FTP', 'SSH', 'B', 'DNS resolves names.'])
     buf = io.BytesIO()
     book.save(buf)
     book.close()
