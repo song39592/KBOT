@@ -513,9 +513,9 @@ a {
   margin: 1rem 0;
 }
 
-/* Four-choice MCQ: two options per row for a balanced 2 × 2 layout. */
+/* Keep all five options aligned, including long answers. */
 body[data-quiz-type="mcq"] .choice-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .choice-btn {
@@ -1099,11 +1099,6 @@ textarea {
   color: #315f55;
 }
 
-@media (max-width: 720px) {
-  body[data-quiz-type="mcq"] .choice-grid {
-    grid-template-columns: 1fr;
-  }
-}
 
 
 /* ==========================================================
@@ -1137,16 +1132,6 @@ textarea {
   }
 }
 
-@media (min-width: 721px) {
-  body[data-quiz-type="mcq"] .choice-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  }
-
-  body[data-quiz-type="mcq"] .choice-btn {
-    width: 100%;
-    min-height: 82px;
-  }
-}
 
 @media (max-width: 900px) {
   .hku-brand {
@@ -1337,7 +1322,21 @@ form .message.hidden {
   gap: 0.7rem;
 }
 
-.choice-btn input {
+body[data-quiz-type="mcq"] .choice-btn input {
+  width: 1.1rem;
+  height: 1.1rem;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--hku-teal);
+  cursor: pointer;
+}
+
+.choice-btn:has(input:focus-visible) {
+  outline: 2px solid var(--hku-teal);
+  outline-offset: 2px;
+}
+
+body[data-quiz-type="true_false"] .choice-btn input {
   position: absolute;
   opacity: 0;
   pointer-events: none;
