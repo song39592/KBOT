@@ -225,7 +225,8 @@
     const submit = form.querySelector('button[type="submit"]');
     if (submit.disabled) return;
     const payload = jsonData(form);
-    submit.disabled = true;
+    const controls = Array.from(form.elements).filter(control => !control.disabled);
+    controls.forEach(control => { control.disabled = true; });
     recordId = null;
     webRequest?.abort();
     webRequest = null;
@@ -241,6 +242,7 @@
       feedback.reset();
       feedback.querySelector('button').disabled = false;
       setFormMessage(feedback, '');
+      answer.querySelector('#notes-submitted-question').textContent = 'You asked “' + payload.question.trim() + '”';
       renderAnswer(data, payload);
       setFormMessage(form, '');
       answer.classList.remove('hidden');
@@ -253,7 +255,7 @@
     } catch (error) {
       setFormMessage(form, error.message, true);
     } finally {
-      submit.disabled = false;
+      controls.forEach(control => { control.disabled = false; });
     }
   });
 })();

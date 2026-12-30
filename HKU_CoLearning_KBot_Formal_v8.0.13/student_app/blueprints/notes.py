@@ -84,11 +84,18 @@ def ask_notes():
     data = request.get_json(silent=True) or {}
     question = str(data.get("question") or "").strip()
     chapter_id = str(data.get("chapter_id") or "").strip()
-    topic = " ".join(str(data.get("topic") or question).casefold().split())
-    if not 1 <= len(topic) <= 120:
-        return jsonify({"ok": False, "error": "Enter a knowledge point (maximum 120 characters)."}), 400
-    if not (3 <= len(question) <= 1000) or not chapter_id:
-        return jsonify({"ok": False, "error": "Enter a question and select a course chapter."}), 400
+    if not chapter_id:
+        return jsonify({"ok": False, "error": "Select a course chapter."}), 400
+    if not 3 <= len(question) <= 1000:
+        return jsonify({"ok": False, "error": "Enter a question with 3 to 1000 characters."}), 400
+    topic = " ".join(str(data.get("topic") or "").casefold().split())
+    if len(topic) > 120:
+        return jsonify({"ok": False, "error": "Keep the knowledge point within 120 characters."}), 400
+    if not topic:
+        # The evidence service needs a short topic. A generic hint leaves retrieval
+        # to the full question, including questions longer than the topic field.
+        normalized = " ".join(question.casefold().split())
+        topic = normalized if len(normalized) <= 120 else "general"
     from student_app.notes_lab import permitted
     lab = current_app.extensions.get("notes_lab") if permitted() else None
     trace = {} if lab else None

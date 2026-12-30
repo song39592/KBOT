@@ -24,6 +24,7 @@ from common.quiz_flow import current_type as normalize_flow_type, request_matche
 from student_app.services import agent_router, knowledge_client
 
 bp = Blueprint("exercise", __name__)
+RECOVERY_SKIP_LIMIT = 3
 LABELS = {
     "true_false": "True/False",
     "mcq": "MCQ",
@@ -220,6 +221,44 @@ def _clear_generation_failure(record: QuizSession, quiz_type: str) -> None:
     if quiz_type in failures:
         failures.pop(quiz_type, None)
         record.generation_failures_json = json.dumps(failures, ensure_ascii=False)
+
+
+def _question_ready(record: QuizSession, quiz_type: str) -> None:
+    _clear_generation_failure(record, quiz_type)
+    session.pop("finishable_quiz_id", None)
+    # Receiving a real question breaks the streak even if it is answered
+    # incorrectly and the next generation is for the very same type.
+    skipped = _loads(record.skipped_types_json, [])
+    if isinstance(skipped, list) and skipped and isinstance(skipped[-1], dict):
+        last = skipped[-1]
+        if last.get("quiz_type") == quiz_type and not last.get("quiz_id") and not last.get("recovered"):
+            last["recovered"] = True
+            record.skipped_types_json = json.dumps(skipped, ensure_ascii=False)
+
+
+def _remaining_skips(skipped: list, quiz_type: str) -> int:
+    remaining = RECOVERY_SKIP_LIMIT
+    for item in reversed(skipped):
+        if (not isinstance(item, dict) or item.get("quiz_type") != quiz_type
+                or item.get("quiz_id") or item.get("recovered")):
+            break
+        remaining -= 1
+    return max(1, remaining)
+
+
+def _recovery_options(record: QuizSession, quiz_type: str) -> dict[str, Any]:
+    skipped = _loads(record.skipped_types_json, [])
+    remaining = _remaining_skips(skipped if isinstance(skipped, list) else [], quiz_type)
+    next_type = skip_transition(quiz_type).next_type
+    destination = f"move to {LABELS[next_type]}" if next_type else "finish this session"
+    if remaining == 1:
+        hint = f"Skip now to {destination} without a score."
+        label = f"Skip to {LABELS[next_type]}" if next_type else "Finish and view history"
+    else:
+        hint = (f"Skip to try another {LABELS[quiz_type]} question. "
+                f"After {remaining} more skips without a question, you will {destination}.")
+        label = f"Skip and try another {LABELS[quiz_type]}"
+    return {"skips_remaining": remaining, "skip_label": label, "recovery_hint": hint}
 
 
 def _generation_response(existing: dict[str, Any], current: str, topic: str) -> dict[str, Any]:
@@ -437,6 +476,7 @@ def _reset_flow(chapter_id: str, chapter_label: str) -> QuizSession:
     session["quiz_current_type"] = "true_false"
     session["quiz_topic"] = ""
     session["quiz_complete"] = False
+    session.pop("finishable_quiz_id", None)
     session["quiz_session_id"] = uuid.uuid4().hex
     record = _record()
     record.chapter_id = chapter_id
@@ -580,7 +620,7 @@ def _serve_bank_hit(
     record = db.session.get(QuizSession, record_id)
     if bank_topic:
         session["quiz_topic"] = bank_topic
-    _clear_generation_failure(record, current)
+    _question_ready(record, current)
     _append_bank_history(record, draft)
     db.session.commit()
     current_app.logger.info(
@@ -729,7 +769,7 @@ def generate_action():
             "can_skip": bool(topic_evidence),
         }
         if topic_evidence:
-            payload["recovery_hint"] = "The server already retried with reusable course evidence. You can skip this question to try another one of the same type."
+            payload.update(_recovery_options(record, current))
         return jsonify(payload), 409
     except Exception:
         record = _release_generation_claim(record_id, marker_raw)
@@ -748,7 +788,7 @@ def generate_action():
             "current_type": current,
             "failure_count": failure_count,
             "can_skip": True,
-            "recovery_hint": "You can skip this question to try another one of the same type.",
+            **_recovery_options(record, current),
         }), 422
 
     verification_id = None
@@ -815,7 +855,7 @@ def generate_action():
     db.session.expire_all()
     record = db.session.get(QuizSession, record_id)
     session["quiz_topic"] = locked_topic_value
-    _clear_generation_failure(record, current)
+    _question_ready(record, current)
     _append_history(record, generated)
     db.session.commit()
     return jsonify(_generation_response(draft, current, locked_topic_value))
@@ -873,6 +913,7 @@ def skip_stage():
     skipped = _loads(getattr(record, "skipped_types_json", "[]"), [])
     if not isinstance(skipped, list):
         skipped = []
+    replace = voluntary or _remaining_skips(skipped, current) > 1
     skipped.append({
         **({"quiz_id": active["quiz_id"], "skip_key": skip_key(active["quiz"])} if voluntary else {}),
         "quiz_type": current,
@@ -888,14 +929,7 @@ def skip_stage():
     else:
         session.pop("quiz_topic", None)
 
-    # Stay on the same type. Only the third generation failure skipped in a row
-    # moves the learner on, so a type these notes cannot support never traps them.
-    unavailable = 0
-    for item in reversed(skipped):
-        if not isinstance(item, dict) or item.get("quiz_type") != current or item.get("quiz_id"):
-            break
-        unavailable += 1
-    flow = skip_transition(current, replace_question=voluntary or unavailable < 3)
+    flow = skip_transition(current, replace_question=replace)
     if flow.completed:
         session["quiz_complete"] = True
     else:
@@ -919,6 +953,20 @@ def skip_stage():
         "redirect": redirect_url,
         "message": "Skipped without grading." if voluntary else "Skipped after recovery failed.",
     })
+
+
+@bp.post("/api/exercise/finish")
+@student_login_required
+def finish_after_short_answer():
+    """A graded final attempt can end the flow without forcing another try."""
+    data = request.get_json(silent=True) or {}
+    if (session.get("quiz_complete") or _current_type() != "short_answer"
+            or not data.get("quiz_id") or data["quiz_id"] != session.get("finishable_quiz_id")
+            or _loads(_record().current_quiz_json, {})):
+        return jsonify({"ok": False, "error": "This attempt is no longer current. Reload the quiz."}), 409
+    session.pop("finishable_quiz_id")
+    session["quiz_complete"] = True
+    return jsonify({"ok": True, "redirect": url_for("history.history_page")})
 
 
 @bp.post("/api/exercise/submit")
@@ -992,7 +1040,7 @@ def submit_action():
                 "error": "This saved question could not be graded safely after local recovery.",
                 "current_type": current,
                 "can_skip": True,
-                "recovery_hint": "You can retry question generation or skip to another question of the same type.",
+                **_recovery_options(record, current),
             }), 422
 
     now = dt.datetime.now(dt.UTC).replace(tzinfo=None, microsecond=0)
@@ -1045,6 +1093,8 @@ def submit_action():
     flow = transition(current, bool(result["is_correct"]))
     completed = flow.completed
     next_type = flow.next_type
+    if current == "short_answer" and not completed:
+        session["finishable_quiz_id"] = draft["quiz_id"]
     if completed:
         session["quiz_complete"] = True
     else:

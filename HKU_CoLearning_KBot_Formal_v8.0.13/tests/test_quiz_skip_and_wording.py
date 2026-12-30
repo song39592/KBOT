@@ -97,6 +97,89 @@ def test_unclear_stems(stem):
         validate_grounding({"type": "mcq", "question": stem}, [], [])
 
 
+def test_recovery_hint_tracks_skips_not_retries(app, monkeypatch):
+    from common.quiz_engine import QuizUnavailableError
+
+    def unavailable(*args, **kwargs):
+        raise QuizUnavailableError("No suitable question.")
+
+    monkeypatch.setattr("student_app.blueprints.exercise._generate_with_recovery", unavailable)
+    client = start(app, "mcq", failed=True)
+    route = "/api/exercise/generate"
+    payload = {"quiz_type": "mcq"}
+    for remaining in (3, 2, 1):
+        for _ in range(2):
+            response = client.post(route, json=payload)
+            assert response.status_code == 409
+            error = response.get_json()
+            assert error["skips_remaining"] == remaining
+            assert "Matching" in error["recovery_hint"]
+        assert ("Matching" in error["skip_label"]) == (remaining == 1)
+        skipped = client.post("/api/exercise/skip", json=payload).get_json()
+        assert skipped["next_type"] == ("matching" if remaining == 1 else "mcq")
+
+
+def test_short_answer_can_retry_or_finish_only_the_latest_attempt(app, monkeypatch):
+    from student_app.blueprints import exercise
+
+    app.config["COZE_ENABLED"] = False
+    client = start(app, "short_answer", failed=True)
+    finish = "/api/exercise/finish"
+    payload = {"quiz_type": "short_answer"}
+    assert client.post(finish, json={"quiz_id": "old"}).status_code == 409
+
+    def bank(*args, **kwargs):
+        return {"quiz": {"type": "short_answer", "question": "What does autocorrelation measure?",
+                         "reference": "Correlation between a series and its lagged values.",
+                         "key_points": ["Correlation between a series and its lagged values."]}}
+
+    monkeypatch.setattr(exercise, "pick_question", bank)
+    previous_id = None
+    for _ in range(2):
+        question = client.post("/api/exercise/generate", json=payload).get_json()
+        assert question["quiz_id"] != previous_id
+        if previous_id:
+            assert client.post(finish, json={"quiz_id": previous_id}).status_code == 409
+        attempt = {"quiz_id": question["quiz_id"], "answer": "Banana."}
+        result = client.post("/api/exercise/submit", json=attempt).get_json()
+        assert not result["is_correct"] and not result["completed"]
+        assert result["next_type"] == "short_answer"
+        assert client.post("/api/exercise/submit", json=attempt).status_code == 409
+        if previous_id:
+            assert client.post(finish, json={"quiz_id": previous_id}).status_code == 409
+        previous_id = question["quiz_id"]
+
+    done = client.post(finish, json={"quiz_id": previous_id}, headers={"X-Forwarded-Prefix": "/student"})
+    assert done.get_json()["redirect"] == "/student/history"
+    assert client.post(finish, json={"quiz_id": previous_id}).status_code == 409
+    with app.app_context():
+        assert StudentQARecord.query.count() == 2
+    with client.session_transaction() as state:
+        assert state["quiz_complete"]
+
+
+def test_serving_a_question_resets_recovery_progress(app):
+    from student_app.blueprints.exercise import _question_ready, _recovery_options
+
+    start(app, "short_answer", failed=True)
+    with app.test_request_context():
+        record = db.session.get(QuizSession, "s")
+        record.skipped_types_json = json.dumps([{"quiz_type": "short_answer"}] * 2)
+        assert "Finish" in _recovery_options(record, "short_answer")["skip_label"]
+        _question_ready(record, "short_answer")
+        assert _recovery_options(record, "short_answer")["skips_remaining"] == 3
+
+
+def test_quiz_progress_and_restart_under_student_prefix(app):
+    client = start(app, "short_answer")
+    page = client.get("/exercise/short_answer", headers={"X-Forwarded-Prefix": "/student"}).get_data(as_text=True)
+    assert 'data-setup-url="/student/exercise/setup"' in page
+    assert 'Step 5 of 5' in page
+    assert page.count('<span>Short Answer</span>') == 1
+    assert 'finish and review your scores' in page
+    assert 'Leave your answer blank' not in page
+
+
 def test_choose_another_fact_without_calling_agent(monkeypatch):
     monkeypatch.setattr("common.quiz_engine._true_false_target", lambda *args: 0)
     bad = "It uses satellite signals to determine the location of a receiver."

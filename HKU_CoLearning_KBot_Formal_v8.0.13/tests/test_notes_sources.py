@@ -7,6 +7,37 @@ from common.models import NotesQARecord, db
 from student_app.app import create_app
 
 
+def test_notes_accepts_a_full_question_without_a_knowledge_point(monkeypatch):
+    app = create_app(dict(TESTING=True, COZE_ENABLED=False, SECRET_KEY="test",
+                          SQLALCHEMY_DATABASE_URI="sqlite:///:memory:"))
+    client = app.test_client()
+    app.extensions["knowledge_client"] = Mock()
+    app.extensions["knowledge_client"].chapters.return_value = []
+    with client.session_transaction() as session:
+        session["student_username"] = "alice"
+    page = client.get("/notes").get_data(as_text=True)
+    assert "Knowledge point (optional)" in page
+    assert "required" not in page.split('id="notes_topic"', 1)[1].split(">", 1)[0]
+    answer = Mock(return_value=(dict(answer="A sample.", citations=[], insufficient_information=False,
+                                     answering_source="local_fallback", evidence_status="partial",
+                                     evidence_message="", missing_information=[], clarification_question=""), "V10"))
+    monkeypatch.setattr("student_app.blueprints.notes.student_answer", answer)
+    question = "How can we forecast the future values of several related time series using a vector autoregressive model with multiple lags?"
+    assert len(question) > 120
+    for topic in (None, "  ", "VAR"):
+        body = dict(question=question, chapter_id="ch6")
+        if topic is not None:
+            body["topic"] = topic
+        assert client.post("/api/notes/ask", json=body).status_code == 200
+        assert answer.call_args.args[0] == question
+        assert answer.call_args.args[2] == ("var" if topic == "VAR" else "general")
+    body = dict(question="Hi", chapter_id="ch6")
+    assert "3 to 1000" in client.post("/api/notes/ask", json=body).get_json()["error"]
+    body.update(question=question, topic="x" * 121)
+    assert client.post("/api/notes/ask", json=body).status_code == 400
+    assert answer.call_count == 3
+
+
 def test_sources_precede_answer_and_open_the_owned_pdf():
     app = create_app(dict(TESTING=True, COZE_ENABLED=False, SECRET_KEY="test",
                           SQLALCHEMY_DATABASE_URI="sqlite:///:memory:"))

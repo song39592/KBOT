@@ -964,7 +964,10 @@ class StartupRegressionTests(unittest.TestCase):
             self.assertEqual(right.next_type, expected)
             self.assertTrue(right.advanced)
             current = expected
-        final = transition("short_answer", False)
+        retry = transition("short_answer", False)
+        self.assertFalse(retry.completed)
+        self.assertEqual(retry.next_type, "short_answer")
+        final = transition("short_answer", True)
         self.assertTrue(final.completed)
         self.assertIsNone(final.next_type)
         skipped = skip_transition("matching")

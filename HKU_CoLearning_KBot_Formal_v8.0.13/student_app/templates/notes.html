@@ -29,9 +29,10 @@
       </div>
     </div>
 
-    <label for="notes_topic">Knowledge point (one concept or two separated by a comma)</label><input id="notes_topic" name="topic" maxlength="120" placeholder="e.g. Loss function, conditional risk" required>
     <label class="field-label" for="notes_question">Your question</label>
-    <textarea id="notes_question" name="question" rows="5" maxlength="1000" required></textarea>
+    <textarea id="notes_question" name="question" rows="5" minlength="3" maxlength="1000" required></textarea>
+    <label class="field-label" for="notes_topic">Knowledge point (optional)</label>
+    <input id="notes_topic" name="topic" maxlength="120" placeholder="One or two concepts, separated by a comma">
     {% if show_lab %}
     <label for="lab-tag">Experiment label</label>
     <input id="lab-tag" name="experiment" maxlength="48" placeholder="Baseline" form="notes-form">
@@ -41,6 +42,7 @@
   </form>
 
   <article id="notes-answer" class="notes-answer hidden" data-notes-url="{{ url_for('notes.notes_page') }}" tabindex="-1" aria-label="Notes answer">
+    <p id="notes-submitted-question" class="submitted-question"></p>
     <section id="notes-sources" aria-labelledby="notes-sources-title" hidden>
       <header class="source-heading">
         <h2>{{ icon('M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14') }}<span id="notes-sources-title"></span></h2>
@@ -103,5 +105,5 @@
   {% if show_lab %}{% include "notes_lab.html" %}{% endif %}
 </section>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='notes_answer.js') }}?v=3"></script>
+{% block scripts %}<script src="{{ url_for('static', filename='notes_answer.js') }}?v=4"></script>
 {% if show_lab %}<script src="{{ url_for('static', filename='notes_lab.js') }}?v={{ config.NOTES_LAB_BUILD }}"></script>{% endif %}{% endblock %}

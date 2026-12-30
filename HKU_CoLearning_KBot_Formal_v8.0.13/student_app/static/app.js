@@ -116,7 +116,10 @@ function answerControl(quiz) {
       select.name = `match_${index}`;
       select.append(new Option("Choose a definition", ""));
       (quiz.right || []).forEach((definition, rightIndex) => select.append(new Option(definition, String(rightIndex))));
-      selectWrap.append(select);
+      const selected = makeNode("span", select.selectedOptions[0].text, "match-value");
+      selected.setAttribute("aria-hidden", "true");
+      select.addEventListener("change", () => { selected.textContent = select.selectedOptions[0].text; });
+      selectWrap.append(select, selected);
       row.append(selectWrap);
       container.append(row);
     });
@@ -130,9 +133,17 @@ function answerControl(quiz) {
     label.append(control);
     form.append(label);
   }
+  const actions = makeNode("div", undefined, "answer-actions");
   const submit = makeNode("button", "Submit answer", "btn-primary");
   submit.type = "submit";
-  form.append(submit);
+  const skip = makeNode("button", "Skip Question", "btn-secondary skip-question");
+  skip.type = "button";
+  skip.title = "Get another question of the same type without a score";
+  actions.append(submit, skip);
+  const hint = makeNode("p", "Skip for a new question of the same type without a score.", "skip-hint");
+  hint.id = "skip-hint";
+  skip.setAttribute("aria-describedby", hint.id);
+  form.append(actions, hint);
   return form;
 }
 
@@ -258,160 +269,193 @@ function setupExercise(quizType, autoGenerate = false, fixedTopic = "") {
     throw new ApiError("Question generation did not finish within the safe wait period.", { can_skip: false }, 504);
   }
 
+  const card = document.querySelector("#exercise-card");
+  const setup = document.querySelector("#question-setup");
+  const topicSummary = document.querySelector("#quiz-topic");
+  const label = document.body.dataset.quizLabel || quizType;
+
+  function message(text, isError = false) {
+    status.textContent = text;
+    status.className = !text ? "status-message hidden" : isError ? "error-msg" : "status-message";
+    if (isError) status.focus();
+  }
+
+  function showOnMobile(element) {
+    if (!window.matchMedia("(max-width: 760px)").matches) return;
+    element.tabIndex = -1;
+    element.focus({ preventScroll: true });
+    card.scrollIntoView({ block: "start" });
+  }
+
+  async function postAndContinue(endpoint, payload, container, pending) {
+    if (working) return;
+    working = true;
+    const controls = container.querySelectorAll("button:enabled, input:enabled, select:enabled, textarea:enabled");
+    container.inert = true;
+    controls.forEach(control => { control.disabled = true; });
+    message(pending);
+    try {
+      const result = await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
+      window.location.assign(result.redirect);
+    } catch (error) {
+      working = false;
+      container.inert = false;
+      controls.forEach(control => { control.disabled = false; });
+      message(error.message, true);
+    }
+  }
+
   function showSkipAction(error) {
-    if (!error?.data?.can_skip) return;
     const actions = makeNode("div", undefined, "generation-recovery-actions");
-    const retry = makeNode("button", "Retry generation", "btn-secondary");
+    const retry = makeNode("button", "Retry generation", "btn-primary");
     retry.type = "button";
     retry.addEventListener("click", generateQuestion);
-    const skip = makeNode("button", "Skip this question", "btn-secondary");
+    const skip = makeNode("button", error.data.skip_label, "btn-secondary");
     skip.type = "button";
-    skip.addEventListener("click", async () => {
-      retry.disabled = true;
-      skip.disabled = true;
-      status.textContent = "Getting another question…";
-      status.className = "status-message";
-      try {
-        const result = await api("/api/exercise/skip", {
-          method: "POST",
-          body: JSON.stringify({ quiz_type: quizType }),
-        });
-        window.location.assign(result.redirect);
-      } catch (skipError) {
-        status.textContent = skipError.message;
-        status.className = "error-msg";
-        retry.disabled = false;
-        skip.disabled = false;
-      }
+    skip.addEventListener("click", () => {
+      postAndContinue("/api/exercise/skip", { quiz_type: quizType }, card, "Updating your quiz…");
     });
     actions.append(retry, skip);
     target.replaceChildren(actions);
+    generate.classList.add("hidden");
+    if (fixedTopic || topicInput?.disabled) setup.classList.add("hidden");
+    message(error.message + " " + error.data.recovery_hint + " Retrying does not count as a skip.", true);
+    showOnMobile(status);
+  }
+
+  function showFeedback(result, quizId) {
+    const feedback = resultCard(result);
+    target.append(feedback);
+    renderCitations("#citations", result.citations);
+    const actions = makeNode("div", undefined, "completion-actions");
+    if (result.completed) {
+      message("Quiz session complete.");
+      const history = makeNode("a", "View My History", "btn-primary");
+      history.href = result.redirect;
+      const restart = makeNode("a", "Start New Session", "btn-secondary");
+      restart.href = card.dataset.setupUrl;
+      actions.append(history, restart);
+    } else {
+      const last = quizType === "short_answer";
+      const next = result.is_correct ? "Continue to the next question type" : "Try another " + label + " question";
+      const link = makeNode("a", next, "btn-primary feedback-continue");
+      link.href = result.redirect;
+      actions.append(link);
+      if (last) {
+        message("Your score is saved. Try another short answer or finish and view your history.");
+        const finish = makeNode("button", "Finish and view history", "btn-secondary");
+        finish.type = "button";
+        finish.addEventListener("click", () => {
+          postAndContinue("/api/exercise/finish", { quiz_id: quizId }, actions, "Finishing your quiz…");
+        });
+        actions.append(finish);
+      } else {
+        message(result.is_correct
+          ? "Correct. Review the explanation, then continue when ready."
+          : "Incorrect. Review the explanation, then try another " + label + " question.");
+      }
+    }
+    target.append(actions);
+    showOnMobile(status);
   }
 
   async function generateQuestion() {
-    if (working) return;
-    // Topic may be empty: backend prefers the teacher question bank, then AI.
+    if (working || target.querySelector("#answer-form, .feedback-card")) return;
     const topic = topicValue();
     working = true;
     generate.disabled = true;
-    status.textContent = topic
-      ? "Checking the teacher question bank, then generating if needed…"
-      : "Checking the teacher question bank (no topic), else AI will generate…";
-    status.className = "status-message";
+    if (topicInput) topicInput.disabled = true;
     target.replaceChildren();
-    citations.replaceChildren();
+    message("Finding a " + label + " question…");
     try {
       const data = await requestQuestion(topic);
-      if (topicInput) topicInput.disabled = true;
       const quiz = data.quiz;
+      setup.classList.add("hidden");
+      topicSummary.querySelector("strong").textContent = data.topic || "All topics in this chapter";
+      topicSummary.classList.remove("hidden");
       if (data.source_label) {
         const badge = makeNode("p", data.source_label, "quiz-source-label");
         if (data.generated_by_ai) badge.classList.add("quiz-source-ai");
         else if (data.from_question_bank) badge.classList.add("quiz-source-bank");
         target.append(badge);
       }
-      target.append(makeNode("h2", quiz.question, "quiz-stem"));
+      const stem = makeNode("h2", quiz.question, "quiz-stem");
       const form = answerControl(quiz);
-      target.append(form);
-      // References and answer keys remain hidden until after submission.
+      target.append(stem, form);
       const notice = [data.fallback_notice, data.match_notice, data.diversity_notice].filter(Boolean).join(" ");
-      status.textContent = notice;
-      status.className = notice ? "status-message" : "status-message hidden";
+      message(notice);
+      form.addEventListener("input", () => {
+        if (status.classList.contains("error-msg")) message(notice);
+      });
+      showOnMobile(stem);
 
-      form.addEventListener("submit", async (event) => {
+      const read = () => readStudentAnswer(form, quiz);
+      const blank = answer => Array.isArray(answer)
+        ? answer.every(item => item === null)
+        : !String(answer ?? "").trim();
+
+      form.querySelector(".skip-question").addEventListener("click", () => {
+        if (!blank(read()) && !window.confirm("Skip this question? Your current answer will be discarded without a score.")) return;
+        postAndContinue("/api/exercise/skip", { quiz_type: quizType, quiz_id: data.quiz_id }, form,
+          "Getting another " + label + " question…");
+      });
+
+      form.addEventListener("submit", async event => {
         event.preventDefault();
         if (working) return;
-        const submit = form.querySelector('button[type="submit"]');
-        const answer = readStudentAnswer(form, quiz);
-        // An empty submission requests a replacement without grading. Index 0 is a valid choice.
-        const blank = Array.isArray(answer)
-          ? answer.every(value => value === null)
-          : !String(answer ?? "").trim();
-        if (blank) {
-          working = true;
-          generate.disabled = true;
-          const controls = Array.from(form.elements);
-          controls.forEach(control => { control.disabled = true; });
-          status.textContent = "Getting another question of the same type…";
-          status.className = "status-message";
-          try {
-            const result = await api("/api/exercise/skip", {
-              method: "POST",
-              body: JSON.stringify({ quiz_type: quizType, quiz_id: data.quiz_id }),
-            });
-            window.location.assign(result.redirect);
-          } catch (error) {
-            working = false;
-            generate.disabled = false;
-            controls.forEach(control => { control.disabled = false; });
-            status.textContent = error.message;
-            status.className = "error-msg";
-          }
+        const answer = read();
+        if (blank(answer)) {
+          message("Answer the question or choose Skip Question to get another one without a score.", true);
           return;
         }
-        if (quiz.type === "matching" && answer.some((item) => item === null || Number.isNaN(item))) {
-          status.textContent = "Match every term before submitting.";
-          status.className = "error-msg";
+        if (quiz.type === "matching" && answer.some(item => item === null || Number.isNaN(item))) {
+          message("Match every term before submitting.", true);
           return;
         }
         working = true;
-        if (submit) submit.disabled = true;
+        const controls = Array.from(form.elements);
+        controls.forEach(control => { control.disabled = true; });
+        message("Checking your answer…");
         try {
           const result = await api("/api/exercise/submit", {
             method: "POST",
             body: JSON.stringify({ quiz_id: data.quiz_id, answer }),
           });
           form.remove();
-          target.append(resultCard(result));
-          renderCitations("#citations", result.citations);
-          if (result.completed) {
-            status.textContent = "Quiz session complete.";
-            status.className = "status-message";
-            const actions = makeNode("div", undefined, "completion-actions");
-            const history = makeNode("a", "View My History", "btn-primary");
-            history.href = "/history";
-            const restart = makeNode("a", "Start New Session", "btn-secondary");
-            restart.href = "/exercise/setup";
-            actions.append(history, restart);
-            target.append(actions);
-            generate.classList.add("hidden");
-            return;
-          }
-          const nextLabel = document.body.dataset.nextLabel || "next step";
-          if (result.is_correct) {
-            status.textContent = "Correct. Review the explanation, then continue when ready.";
-          } else {
-            status.textContent = `Incorrect. Review the explanation, then try another ${document.body.dataset.quizLabel || quizType} question when ready.`;
-          }
-          status.className = "status-message";
-          const continueLabel = result.is_correct ? "Continue to the next question type" : `Try another ${document.body.dataset.quizLabel || quizType} question`;
-          const continueLink = makeNode("a", continueLabel, "btn-secondary feedback-continue");
-          continueLink.href = result.redirect;
-          target.append(continueLink);
-          // Keep the reference answer and source page visible before following
-          // the enforced sequence. The student may continue immediately.
-          // Keep feedback visible until the learner explicitly continues.
+          showFeedback(result, data.quiz_id);
         } catch (error) {
-          status.textContent = error.data?.recovery_hint ? `${error.message} ${error.data.recovery_hint}` : error.message;
-          status.className = "error-msg";
           if (error.data?.can_skip) showSkipAction(error);
-          else if (submit) submit.disabled = false;
+          else {
+            controls.forEach(control => { control.disabled = false; });
+            message(error.message, true);
+          }
         } finally {
           working = false;
         }
       });
     } catch (error) {
-      status.textContent = error.data?.recovery_hint ? `${error.message} ${error.data.recovery_hint}` : error.message;
-      status.className = "error-msg";
-      showSkipAction(error);
-      if (topicInput && !fixedTopic && !error.data?.can_skip) topicInput.disabled = false;
+      if (topicInput) topicInput.disabled = false;
+      generate.disabled = false;
+      if (error.data?.can_skip) showSkipAction(error);
+      else {
+        setup.classList.remove("hidden");
+        generate.classList.remove("hidden");
+        message(error.message, true);
+      }
     } finally {
       working = false;
-      generate.disabled = false;
     }
   }
 
   generate.addEventListener("click", generateQuestion);
+  topicInput?.addEventListener("input", () => {
+    // Recovery actions apply only to the topic that actually failed.
+    if (target.querySelector(".generation-recovery-actions")) {
+      target.replaceChildren();
+      generate.classList.remove("hidden");
+      message("");
+    }
+  });
   topicInput?.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();

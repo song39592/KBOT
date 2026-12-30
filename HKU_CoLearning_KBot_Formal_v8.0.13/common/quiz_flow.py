@@ -25,10 +25,10 @@ def request_matches_current(requested: object, current: object) -> bool:
 
 def transition(current: object, is_correct: bool) -> FlowTransition:
     active = current_type(current)
-    if active == "short_answer":
-        return FlowTransition(active, None, True, False)
     if not is_correct:
         return FlowTransition(active, active, False, False)
+    if active == "short_answer":
+        return FlowTransition(active, None, True, False)
     index = QUIZ_TYPES.index(active)
     next_type = QUIZ_TYPES[index + 1]
     return FlowTransition(active, next_type, False, True)

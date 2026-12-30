@@ -975,16 +975,49 @@ textarea {
 
   .flow-steps {
     grid-template-columns: 1fr;
+    margin-bottom: 0.75rem;
   }
 
-  .flow-step {
-    border-right: none;
-    border-bottom: 1px solid var(--border);
+  .flow-step:not(.active),
+  .flow-step-number {
+    display: none;
+  }
+
+  .flow-step.active {
+    min-height: 38px;
+    padding: 0.5rem 0.75rem;
+    justify-content: space-between;
+    border: 0;
+  }
+
+  #exercise-card {
+    scroll-margin-top: 0.5rem;
+  }
+
+  #exercise-card .topic-lock {
+    padding: 0.55rem 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  #exercise-card .topic-lock-note,
+  #exercise-card .topic-lock-label {
+    display: none;
+  }
+
+  #exercise-card .quiz-stem {
+    font-size: 1.08rem;
+    margin-bottom: 0.75rem;
+  }
+
+  #exercise-card .completion-actions > *,
+  #exercise-card .generation-recovery-actions > * {
+    width: 100%;
+  }
+
+  #exercise-card .answer-actions > * {
+    flex: 1 1 auto;
+    padding-inline: 0.65rem;
     min-height: 44px;
-  }
-
-  .flow-step:last-child {
-    border-bottom: none;
   }
 
   .topic-section {
@@ -1252,6 +1285,7 @@ textarea {
 .setup-card select,
 .notes-card select,
 .notes-card textarea,
+#notes_topic,
 .answer-form input,
 .answer-form textarea {
   width: 100%;
@@ -1315,6 +1349,55 @@ form .message.hidden {
   gap: 1rem;
 }
 
+@media (min-width: 761px) {
+  .mobile-step-count {
+    display: none;
+  }
+}
+
+.answer-actions,
+.completion-actions {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.quiz-stem:focus,
+#status:focus {
+  outline: none;
+}
+
+.skip-hint {
+  color: var(--muted);
+  font-size: 0.82rem;
+  margin: -0.45rem 0 0;
+}
+
+.completion-actions button,
+.answer-actions button,
+.generation-recovery-actions button {
+  cursor: pointer;
+}
+
+#exercise-card button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+#exercise-card .quiz-stem,
+#exercise-card .topic-lock strong,
+#exercise-card .matching-term,
+#exercise-card .choice-text,
+.submitted-question {
+  overflow-wrap: anywhere;
+}
+
+.submitted-question {
+  color: var(--hku-navy);
+  margin-bottom: 1rem;
+  font-weight: 600;
+}
+
 .choice-btn {
   display: grid;
   grid-template-columns: auto auto 1fr;
@@ -1336,10 +1419,19 @@ body[data-quiz-type="mcq"] .choice-btn input {
   outline-offset: 2px;
 }
 
+body[data-quiz-type="true_false"] .choice-btn {
+  position: relative;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
 body[data-quiz-type="true_false"] .choice-btn input {
   position: absolute;
-  opacity: 0;
-  pointer-events: none;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
 }
 
 .choice-btn:has(input:checked) {
@@ -1385,8 +1477,39 @@ body[data-quiz-type="true_false"] .choice-btn input {
   font-size: 0.88rem;
 }
 
+/* Keep the native picker and keyboard handling. The visible text can wrap. */
 .matching-row .custom-select {
   display: block;
+  min-width: 0;
+  padding: 0.78rem 2rem 0.78rem 0.8rem;
+}
+
+.matching-row .custom-select::after {
+  content: "";
+  position: absolute;
+  right: 0.9rem;
+  top: calc(50% - 0.35rem);
+  width: 0.45rem;
+  height: 0.45rem;
+  border: solid var(--hku-teal-dark);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.matching-row select {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  font-size: 1rem;
+}
+
+.match-value {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 0.92rem;
+  line-height: 1.45;
 }
 
 .answer-form > .field-label {
@@ -1394,6 +1517,7 @@ body[data-quiz-type="true_false"] .choice-btn input {
   gap: 0.5rem;
 }
 
+#notes_topic,
 .answer-form input,
 .answer-form textarea,
 .notes-card textarea {
@@ -1404,6 +1528,7 @@ body[data-quiz-type="true_false"] .choice-btn input {
   outline: none;
 }
 
+#notes_topic:focus,
 .answer-form input:focus,
 .answer-form textarea:focus,
 .notes-card textarea:focus {
@@ -1650,8 +1775,13 @@ body[data-quiz-type="true_false"] .choice-btn input {
   text-decoration: none;
 }
 
-.feedback-continue {
+.completion-actions {
   margin-top: 1rem;
+  align-items: center;
+}
+
+.completion-actions a {
+  text-decoration: none;
 }
 
 @media (max-width: 680px) {
